@@ -1,0 +1,18 @@
+project:
+  type: default
+  output-dir: _output
+
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+    code-summary: "Show code"
+    self-contained: true
+
+execute:
+  echo: true
+  warning: false
+  message: false

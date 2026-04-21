@@ -1,0 +1,34 @@
+# Exclude everything by default
+*
+
+# --- Selectively include ---
+
+# Root config / project files
+!.gitignore
+!README.md
+!_quarto.yml
+!ai-cad-analysis.Rproj
+
+# Analysis script
+!02-ai-cad-analysis.qmd
+
+# Dataset
+!data/
+!data/clean/
+!data/clean/all_data_clean.rds
+
+# Outputs (uncomment when ready to share)
+# !output/
+# !output/figures/
+# !output/figures/Figure_*.png
+# !output/figures/Figure_*.pdf
+# !output/tables/
+# !output/tables/Table_*.html
+# !output/tables/Appendix_Table_A*.html
+# !_output/
+# !_output/02-ai-cad-analysis.html
+# !_output/02-ai-cad-analysis_files/
+# !logs/
+# !logs/session_info.txt
+
+/.quarto/
