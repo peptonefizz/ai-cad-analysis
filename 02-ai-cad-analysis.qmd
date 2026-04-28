@@ -607,15 +607,15 @@ final_table2 <- country_results %>%
   tab_spanner(label = "Zambia", columns = ends_with("_Zambia")) %>%
   cols_label(
     Count_N = "Count flagged (N)",
-    Overall_Sensitivity = "Sens.",
-    Overall_Specificity = "Spec.",
+    Overall_Sensitivity = "Sensitivity",
+    Overall_Specificity = "Specificity",
     Extra_Tests = "Extra Tests",
     Extra_Cases = "Extra Cases",
-    starts_with("Sensitivity") ~ "Sens.",
-    starts_with("Specificity") ~ "Spec."
+    starts_with("Sensitivity") ~ "Sensitivity",
+    starts_with("Specificity") ~ "Specificity"
   ) %>%
   fmt_integer(columns = c(Count_N, Extra_Tests, Extra_Cases), use_seps = TRUE) %>%
-  fmt_number(columns = -c(threshold, Count_N, Extra_Tests, Extra_Cases), decimals = 2) %>%
+  fmt_percent(columns = -c(threshold, Count_N, Extra_Tests, Extra_Cases), decimals = 1) %>%
   tab_footnote(
     footnote = "Manufacturer default threshold.",
     locations = cells_stub(rows = threshold == 0.5)
@@ -757,6 +757,20 @@ save_figure("Figure_2_diagnostic_performance", fig2_combined, w = 14, h = 9)
 
 # Author-only reference: the labeled red-diamond threshold per facet of Figure 2.
 # Unnumbered, not exported to Word.
+thresh05_sex <- results_sex %>%
+  filter(threshold == 0.50) %>%
+  transmute(Subgroup = as.character(sex),
+            Sens_05  = sensitivity,
+            Spec_05  = specificity)
+
+thresh05_age <- results_age %>%
+  filter(threshold == 0.50) %>%
+  transmute(Subgroup = as.character(age_group_label),
+            Sens_05  = sensitivity,
+            Spec_05  = specificity)
+
+thresh05 <- bind_rows(thresh05_sex, thresh05_age)
+
 fig2_ref <- bind_rows(
   markers_sex %>% transmute(Subgroup = as.character(sex),
                             Threshold = threshold,
@@ -764,15 +778,20 @@ fig2_ref <- bind_rows(
   markers_age %>% transmute(Subgroup = as.character(age_group_label),
                             Threshold = threshold,
                             Sensitivity = sensitivity)
-)
+) %>%
+  left_join(thresh05, by = "Subgroup")
 
 fig2_ref %>%
   gt() %>%
   fmt_number(columns = Threshold, decimals = 2) %>%
-  fmt_percent(columns = Sensitivity, decimals = 1) %>%
-  cols_label(Subgroup = "Subgroup",
-             Threshold = "qXR threshold",
-             Sensitivity = "Sensitivity")
+  fmt_percent(columns = c(Sensitivity, Sens_05, Spec_05), decimals = 1) %>%
+  cols_label(
+    Subgroup    = "Subgroup",
+    Threshold   = "Threshold @ ≥90% Sens",
+    Sensitivity = "Sensitivity @ 90% threshold",
+    Sens_05     = "Sensitivity @ 0.50",
+    Spec_05     = "Specificity @ 0.50"
+  )
 ```
 
 # Table 3: Impact Analysis (Overall)
