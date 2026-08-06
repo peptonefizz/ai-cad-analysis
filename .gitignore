@@ -9,6 +9,13 @@
 !_quarto.yml
 !ai-cad-analysis.Rproj
 
+# renv reproducible environment (library/ stays excluded by the root *)
+!renv.lock
+!.Rprofile
+!renv/
+!renv/activate.R
+!renv/.gitignore
+
 # Analysis script
 !02-ai-cad-analysis.qmd
 
