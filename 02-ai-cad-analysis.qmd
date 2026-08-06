@@ -73,7 +73,10 @@ get_clinical_threshold <- function(data_subset, target_sens = 0.90) {
   # sensitivity estimates unreliable, so fall back to MANUFACTURER_THRESHOLD.
   if (actual_positives < MIN_POS_FOR_THRESHOLD) return(MANUFACTURER_THRESHOLD)
 
-  thresholds_to_test <- seq(0.01, 0.99, by = 0.01)
+  # round(): seq() returns inexact doubles (e.g. 0.35000000000000003) which are
+  # strictly greater than the value printed via sprintf("%.2f"), so a reader
+  # re-applying the published threshold would not reproduce the table.
+  thresholds_to_test <- round(seq(0.01, 0.99, by = 0.01), 2)
   sensitivities <- sapply(thresholds_to_test, function(t) {
     sum(pos_data$cad_score >= t, na.rm = TRUE) / actual_positives
   })
@@ -111,7 +114,7 @@ chisq_contrib <- function(tbl) {
 }
 
 # --- Helper Function: Calculate sensitivity/specificity by group ---
-calc_sens_spec_by_group <- function(data, group_var, thresholds = seq(0, 1, by = 0.01)) {
+calc_sens_spec_by_group <- function(data, group_var, thresholds = round(seq(0, 1, by = 0.01), 2)) {
   groups <- unique(data[[group_var]])
 
   map_dfr(groups, function(grp) {
@@ -224,23 +227,29 @@ save_figure <- function(name, plot, w = 12, h = 8) {
 }
 
 # --- Shared plot theme ---
-my_theme <- theme_minimal(base_size = 13, base_family = "Arial") +
+# Figures are authored at the true print width (7 in) so ggplot's literal point
+# sizes ARE the print sizes. OUP requires >= 7 pt at print size; the manuscript
+# places figures at the 6.26 in body width, a residual 0.894x scale, so the
+# authored floor is 8 pt (8 * 0.894 = 7.15 pt). Nothing here may go below 8.
+MIN_TEXT_PT <- 8
+
+my_theme <- theme_minimal(base_size = 10, base_family = "Arial") +
   theme(
-    plot.title        = element_text(face = "bold", size = 14, hjust = 0, margin = margin(b = 4)),
-    plot.subtitle     = element_text(size = 11, colour = "grey40", hjust = 0, margin = margin(b = 8)),
-    plot.caption      = element_text(size = 9, colour = "grey55", hjust = 0, margin = margin(t = 6)),
+    plot.title        = element_text(face = "bold", size = 10, hjust = 0, margin = margin(b = 4)),
+    plot.subtitle     = element_text(size = 9, colour = "grey40", hjust = 0, margin = margin(b = 8)),
+    plot.caption      = element_text(size = 8, colour = "grey55", hjust = 0, margin = margin(t = 6)),
     plot.background   = element_rect(fill = "white", colour = NA),
     panel.grid.minor  = element_blank(),
     panel.grid.major  = element_line(colour = "grey92", linewidth = 0.4),
     panel.border      = element_blank(),
     axis.line         = element_line(colour = "grey70", linewidth = 0.35),
-    axis.title        = element_text(face = "bold", size = 11),
-    axis.text         = element_text(size = 10, colour = "grey30"),
+    axis.title        = element_text(face = "bold", size = 9),
+    axis.text         = element_text(size = 8, colour = "grey30"),
     strip.background  = element_rect(fill = "grey96", colour = "grey80"),
-    strip.text        = element_text(face = "bold", size = 11),
+    strip.text        = element_text(face = "bold", size = 9),
     legend.position   = "bottom",
-    legend.text       = element_text(size = 10),
-    legend.title      = element_text(face = "bold", size = 10),
+    legend.text       = element_text(size = 8),
+    legend.title      = element_text(face = "bold", size = 8),
     legend.key.size   = unit(0.9, "lines"),
     legend.margin     = margin(t = 2)
   )
@@ -421,7 +430,7 @@ clean_data_bins <- all_data %>%
     country = factor(ORG_TO_COUNTRY[org], levels = c("Bangladesh", "Nigeria", "Viet Nam", "Zambia")),
     bin_label = cut(
       cad_score,
-      breaks = c(seq(0, 0.9, 0.1), Inf),
+      breaks = c(round(seq(0, 0.9, 0.1), 2), Inf),
       right = FALSE,
       include.lowest = TRUE,
       labels = c("0.0 - <0.1", "0.1 - <0.2", "0.2 - <0.3", "0.3 - <0.4",
@@ -491,18 +500,23 @@ gtsave(supp_table_s1, here("output", "tables", "Supp_Table_S1_bins_distribution.
 
 # Figure 1: Score Distribution and TB Yield by Country {#fig-score-yield}
 
-Distribution of participants and TB yield across qXR abnormality score deciles. The top panel shows the overall distribution; the 2×2 panels below show each country. Bars show count; line/dots show TB yield (%). Numbers on dots = TB+ count per decile.
+Distribution of participants and TB yield across qXR abnormality score bands. The top panel shows the pooled distribution; the 2×2 panels below show each country. Bars show the percentage of that cohort's participants falling in each score band; line/dots show TB yield (%). Both series are percentages on the same scale, so the right-hand axis is an identity transform of the left. Numbers on dots = TB+ count per score band; cohort N is in each panel header.
 
 ```{r}
 #| label: figure1-score-yield
-#| fig-width: 11
-#| fig-height: 10
+#| fig-width: 7
+#| fig-height: 6.7
 
-SCORE_BIN_BREAKS  <- c(seq(0, 0.9, 0.1), Inf)
+SCORE_BIN_BREAKS  <- c(round(seq(0, 0.9, 0.1), 2), Inf)
 SCORE_BIN_LABELS  <- c("0.0\u20130.1","0.1\u20130.2","0.2\u20130.3","0.3\u20130.4",
                         "0.4\u20130.5","0.5\u20130.6","0.6\u20130.7","0.7\u20130.8",
                         "0.8\u20130.9","0.9\u20131.0")
 
+# Bars are each cohort's OWN share of participants, not a raw count. A count
+# axis shared across facets is set by the largest cohort and flattens the rest:
+# under the previous shared limit of GLOBAL_MAX_N * 1.15 = 8,237, Nigeria's
+# tallest bar occupied 2.2% of its panel and Zambia's 9.2%, so the participant
+# distribution — the figure's stated subject — was unreadable for half the sites.
 fig1_data <- all_data %>%
   mutate(
     score_bin = cut(cad_score, breaks = SCORE_BIN_BREAKS, labels = SCORE_BIN_LABELS,
@@ -510,7 +524,12 @@ fig1_data <- all_data %>%
   ) %>%
   group_by(country_label, score_bin) %>%
   summarise(n = n(), n_pos = sum(xpert_binary, na.rm = TRUE),
-            pct_pos = n_pos / n * 100, .groups = "drop")
+            pct_pos = n_pos / n * 100, .groups = "drop") %>%
+  group_by(country_label) %>%
+  mutate(total_n = sum(n), pct_n = n / total_n * 100) %>%
+  ungroup() %>%
+  mutate(country_label = factor(country_label,
+                                levels = c("Bangladesh","Nigeria","Viet Nam","Zambia")))
 
 fig1_data_overall <- all_data %>%
   mutate(
@@ -519,87 +538,90 @@ fig1_data_overall <- all_data %>%
   ) %>%
   group_by(score_bin) %>%
   summarise(n = n(), n_pos = sum(xpert_binary, na.rm = TRUE),
-            pct_pos = n_pos / n * 100, .groups = "drop")
+            pct_pos = n_pos / n * 100, .groups = "drop") %>%
+  mutate(total_n = sum(n), pct_n = n / total_n * 100)
 
-GLOBAL_MAX_N <- max(max(fig1_data$n), max(fig1_data_overall$n))
+# Both series are now percentages on one scale, so the secondary axis is an
+# identity transform rather than the arbitrary count-to-percent rescale it was.
+PCT_AXIS_MAX <- ceiling(max(fig1_data$pct_n, fig1_data$pct_pos,
+                            fig1_data_overall$pct_n, fig1_data_overall$pct_pos) / 5) * 5 + 5
+PCT_BREAKS   <- seq(0, floor(PCT_AXIS_MAX / 20) * 20, 20)
 
-fig1_data <- fig1_data %>%
-  mutate(
-    pct_pos_scaled = pct_pos * GLOBAL_MAX_N / 100,
-    country_label  = factor(country_label,
-                            levels = c("Bangladesh","Nigeria","Viet Nam","Zambia"))
-  )
+# Cohort N moves into the panel headers, since the bars no longer carry it.
+fmt_n <- function(x) format(x, big.mark = ",", trim = TRUE)
 
 fig1_data_overall <- fig1_data_overall %>%
-  mutate(pct_pos_scaled = pct_pos * GLOBAL_MAX_N / 100)
+  mutate(panel = sprintf("Overall  (N = %s)", fmt_n(total_n)))
+
+FIG1_STRIP <- fig1_data %>%
+  distinct(country_label, total_n) %>%
+  mutate(lab = sprintf("%s  (N = %s)", country_label, fmt_n(total_n))) %>%
+  select(country_label, lab) %>%
+  deframe()
 
 country_bar_cols  <- c(Bangladesh = "#a6d7c8", Nigeria = "#f4b07c",
                         `Viet Nam` = "#c5c3e5", Zambia = "#f4a8c8")
 
 p_fig1_overall <- ggplot(fig1_data_overall, aes(x = score_bin)) +
-  geom_col(aes(y = n), fill = "#999999", alpha = 0.85, width = 0.85) +
-  geom_line(aes(y = pct_pos_scaled, group = 1), colour = "#444444", linewidth = 1.0) +
-  geom_point(aes(y = pct_pos_scaled), colour = "#444444",
+  geom_col(aes(y = pct_n), fill = "#999999", alpha = 0.85, width = 0.85) +
+  geom_line(aes(y = pct_pos, group = 1), colour = "#444444", linewidth = 1.0) +
+  geom_point(aes(y = pct_pos), colour = "#444444",
              size = 2.8, shape = 21, fill = "white", stroke = 1.4) +
-  geom_text(aes(y = pct_pos_scaled, label = n_pos),
-            vjust = -1.5, size = 2.7, fontface = "bold", colour = "grey25") +
+  geom_text(aes(y = pct_pos, label = n_pos),
+            vjust = -1.5, size = 2.9, fontface = "bold", colour = "grey25") +
+  facet_wrap(~panel) +
   scale_y_continuous(
-    name     = "Count (N)",
-    limits   = c(0, GLOBAL_MAX_N * 1.15),
-    sec.axis = sec_axis(~ . / GLOBAL_MAX_N * 100, name = "TB Yield (%)",
-                        breaks = seq(0, 100, 20))
+    name     = "Participants (% of cohort)",
+    limits   = c(0, PCT_AXIS_MAX),
+    breaks   = PCT_BREAKS,
+    sec.axis = sec_axis(~ ., name = "TB Yield (%)", breaks = PCT_BREAKS)
   ) +
   scale_x_discrete(name = NULL) +
   my_theme +
   theme(
-    axis.text.x        = element_text(angle = 40, hjust = 1, size = 9),
+    axis.text.x        = element_text(angle = 40, hjust = 1, size = 8),
     axis.ticks.x       = element_blank(),
     axis.title.y.right = element_text(colour = "grey35", face = "bold"),
     panel.grid.major.x = element_blank()
-  ) +
-  labs(title = "Overall")
+  )
 
 p_fig1 <- ggplot(fig1_data, aes(x = score_bin)) +
-  geom_col(aes(y = n, fill = country_label), alpha = 0.85, width = 0.85) +
-  geom_line(aes(y = pct_pos_scaled, group = country_label, colour = country_label),
+  geom_col(aes(y = pct_n, fill = country_label), alpha = 0.85, width = 0.85) +
+  geom_line(aes(y = pct_pos, group = country_label, colour = country_label),
             linewidth = 1.0) +
-  geom_point(aes(y = pct_pos_scaled, colour = country_label),
+  geom_point(aes(y = pct_pos, colour = country_label),
              size = 2.8, shape = 21, fill = "white", stroke = 1.4) +
-  geom_text(aes(y = pct_pos_scaled, label = n_pos),
-            vjust = -1.5, size = 2.7, fontface = "bold", colour = "grey25") +
-  facet_wrap(~country_label, ncol = 2) +
+  geom_text(aes(y = pct_pos, label = n_pos),
+            vjust = -1.5, size = 2.9, fontface = "bold", colour = "grey25") +
+  facet_wrap(~country_label, ncol = 2,
+             labeller = labeller(country_label = FIG1_STRIP)) +
   scale_fill_manual(values = country_bar_cols, guide = "none") +
   scale_colour_manual(values = COUNTRY_COLORS, guide = "none") +
   scale_y_continuous(
-    name     = "Count (N)",
-    limits   = c(0, GLOBAL_MAX_N * 1.15),
-    sec.axis = sec_axis(~ . / GLOBAL_MAX_N * 100, name = "TB Yield (%)",
-                        breaks = seq(0, 100, 20))
+    name     = "Participants (% of cohort)",
+    limits   = c(0, PCT_AXIS_MAX),
+    breaks   = PCT_BREAKS,
+    sec.axis = sec_axis(~ ., name = "TB Yield (%)", breaks = PCT_BREAKS)
   ) +
   scale_x_discrete(name = "qXR abnormality score") +
   my_theme +
   theme(
-    axis.text.x        = element_text(angle = 40, hjust = 1, size = 9),
+    axis.text.x        = element_text(angle = 40, hjust = 1, size = 8),
     axis.title.y.right = element_text(colour = "grey35", face = "bold"),
     panel.grid.major.x = element_blank()
-  ) +
-  labs(
-    title    = "By Country",
-    subtitle = "Bars = count per decile (left axis)  \u00b7  Line/dots = TB yield % (right axis)  \u00b7  Numbers = TB+ count"
   )
 
 p_fig1_combined <- (p_fig1_overall / p_fig1) +
   plot_layout(heights = c(1, 2)) +
   plot_annotation(
-    title   = "qXR Score Distribution and TB Yield",
-    caption = "Right-axis scale based on global maximum N across all country\u2013decile combinations.",
+    # No in-image title/subtitle/caption: OUP requires captions in the manuscript,
+    # not the image file. All of this text lives in the Figure 1 legend.
     tag_levels = "A",
-    theme = theme(plot.title = element_text(face = "bold", size = 15, hjust = 0),
-                  plot.tag   = element_text(face = "bold", size = 13))
+    theme = theme(plot.tag = element_text(face = "bold", size = 10))
   )
 
 p_fig1_combined
-save_figure("Figure_1_score_distribution_yield", p_fig1_combined, w = 11, h = 10)
+save_figure("Figure_1_score_distribution_yield", p_fig1_combined, w = 7, h = 6.7)
 ```
 
 # Table 2: Sensitivity and Specificity at Various Thresholds
@@ -615,7 +637,7 @@ t2_data <- all_data %>%
     country = factor(ORG_TO_COUNTRY[org], levels = c("Bangladesh", "Nigeria", "Viet Nam", "Zambia"))
   )
 
-thresholds <- seq(0.1, 0.9, by = 0.1)
+thresholds <- round(seq(0.1, 0.9, by = 0.1), 2)
 
 # Overall metrics
 overall_results <- map_dfr(thresholds, function(current_threshold) {
@@ -711,10 +733,10 @@ Shaded ribbons show 95% confidence intervals for both sensitivity and specificit
 
 ```{r}
 #| label: figure2
-#| fig-width: 14
-#| fig-height: 9
+#| fig-width: 7
+#| fig-height: 4.5
 
-thresholds_fine <- seq(0, 1, by = 0.01)
+thresholds_fine <- round(seq(0, 1, by = 0.01), 2)
 
 # Use the same wider age bins shown in Table 1 so the figure is consistent
 # with the demographics table.
@@ -800,29 +822,25 @@ plot_age <- ggplot(plot_age_long, aes(x = threshold, y = value, colour = metric)
     values = c(Sensitivity = "#2166ac", Specificity = "#4dac26")
   ) +
   scale_fill_manual(values = c(Sensitivity = "#2166ac", Specificity = "#4dac26"), guide = "none") +
+  # No 100% break: panel B's facets are a third the height of panel A's, so at
+  # the 7-in print width the "100%" and "90%" labels collide. The axis still runs
+  # to 1, and 90% is the operative reference, so drop the redundant top label.
   scale_y_continuous(labels = scales::percent_format(), limits = c(0, 1),
-                     breaks = c(0, 0.5, 0.9, 1)) +
+                     breaks = c(0, 0.5, 0.9)) +
   scale_x_continuous(breaks = seq(0, 1, 0.2)) +
-  labs(title = "B  By age group", x = "qXR threshold", y = NULL,
-       caption = "Dashed vertical = highest threshold still meeting 90% sensitivity (\u25C6). Dotted horizontal = 90% reference.") +
+  labs(title = "B  By age group", x = "qXR threshold", y = NULL) +
   my_theme
 
 fig2_combined <- (plot_sex + plot_age) +
   plot_layout(widths = c(1, 2.2), guides = "collect") &
   theme(legend.position = "bottom")
 
-fig2_combined <- fig2_combined +
-  plot_annotation(
-    title    = "Diagnostic Performance of qXR by Demographics",
-    subtitle = "Sensitivity and specificity across all thresholds (0\u20131) with 95% Wilson score CIs shaded; N = 12,112",
-    theme = theme(
-      plot.title    = element_text(face = "bold", size = 16, hjust = 0),
-      plot.subtitle = element_text(size = 12, colour = "grey40", hjust = 0)
-    )
-  )
+# No in-image title/subtitle/caption: OUP requires captions in the manuscript,
+# not the image file. N, Wilson ribbons, dashed line, dotted line and the red
+# diamond are all described in the Figure 2 legend.
 
 fig2_combined
-save_figure("Figure_2_diagnostic_performance", fig2_combined, w = 14, h = 9)
+save_figure("Figure_2_diagnostic_performance", fig2_combined, w = 7, h = 4.5)
 ```
 
 ```{r}
@@ -1513,8 +1531,8 @@ This heatmap shows the combined sensitivity when applying different threshold co
 #| fig-height: 8
 
 # Grid of male/female threshold combinations
-m_thresholds <- seq(0.1, 0.9, by = 0.05)
-f_thresholds <- seq(0.1, 0.9, by = 0.05)
+m_thresholds <- round(seq(0.1, 0.9, by = 0.05), 2)
+f_thresholds <- round(seq(0.1, 0.9, by = 0.05), 2)
 
 male_data <- all_data %>% filter(sex == "Male")
 female_data <- all_data %>% filter(sex == "Female")
