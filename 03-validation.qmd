@@ -1,0 +1,510 @@
+---
+title: "Differentiated AI Threshold Scores for TB Screening"
+subtitle: "Bootstrap and leave-one-country-out analyses"
+author: "Tushar Garg"
+date: today
+params:
+  rds_path: "data/clean/all_data_clean.rds"
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+    code-summary: "Show code"
+    self-contained: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Setup {.unnumbered}
+
+This document assesses the threshold-selection procedure used in `02-ai-cad-analysis.qmd` with a bootstrap of the complete procedure, in which all thresholds are re-selected in every resample, and a leave-one-country-out evaluation. It produces Table 3 with 95% confidence intervals and Supplementary Tables S5 and S6.
+
+The analysis dataset is a parameter (`rds_path`, default `data/clean/all_data_clean.rds`). To run on another copy: `quarto render 03-validation.qmd -P rds_path:<path>`.
+
+## Packages and Helper Functions
+
+```{r}
+#| label: setup
+
+# --- Constants ---
+YOUNG_OLD_CUTOFF       <- 45
+AGE_BREAKS_TABLE1      <- c(15, 25, 35, 45, 55, 65, Inf)
+AGE_LABELS_TABLE1      <- c("15–24","25–34","35–44","45–54","55–64","≥65")
+MANUFACTURER_THRESHOLD <- 0.50
+TARGET_SENSITIVITY     <- 0.90
+MIN_POS_FOR_THRESHOLD  <- 5
+THRESHOLD_GRID         <- round(seq(0.01, 0.99, by = 0.01), 2)
+B_BOOT                 <- 2000
+SEED                   <- 1218
+
+ORG_TO_COUNTRY <- c(
+  icddrb = "Bangladesh", JHF = "Nigeria",
+  FIT    = "Viet Nam",   cidrz = "Zambia"
+)
+
+STRATEGIES <- c("manufacturer", "universal", "sex", "age", "age_sex")
+
+# --- Packages ---
+suppressMessages(if (!require("pacman")) install.packages("pacman"))
+pacman::p_load(tidyverse, here, gt, flextable, officer, sessioninfo)
+
+dir.create(here("output", "tables"), showWarnings = FALSE, recursive = TRUE)
+
+# --- Helper Function: highest threshold meeting target sensitivity (same rule as 02) ---
+pick_threshold <- function(pos_scores) {
+  n_pos <- length(pos_scores)
+  if (n_pos < MIN_POS_FOR_THRESHOLD) return(MANUFACTURER_THRESHOLD)
+  sens <- (n_pos - findInterval(THRESHOLD_GRID, sort(pos_scores), left.open = TRUE)) / n_pos
+  ok <- which(sens >= TARGET_SENSITIVITY)
+  if (length(ok) == 0) return(0.01)
+  THRESHOLD_GRID[max(ok)]
+}
+
+# --- Helper Function: thresholds for every stratum (universal, sex, age group, age x sex, ten-year band) ---
+select_thresholds <- function(d) {
+  s  <- d$cad_score[d$pos]
+  by <- function(g) vapply(split(s, g[d$pos]), pick_threshold, numeric(1))
+  c(Universal = pick_threshold(s), by(d$sex), by(d$age_grp), by(d$age_sex), by(d$age_band))
+}
+
+# --- Helper Function: screening metrics for one strategy ---
+screen_metrics <- function(screen, pos) {
+  n_pos <- sum(pos)
+  n_neg <- length(pos) - n_pos
+  tests <- sum(screen)
+  found <- sum(screen & pos)
+  c(tests = tests, found = found, missed = n_pos - found,
+    sens = found / n_pos, spec = (n_neg - (tests - found)) / n_neg, nnt = tests / found)
+}
+
+# --- Helper Function: metrics (rows) for the five strategies (columns) ---
+evaluate_strategies <- function(d, th) {
+  row_thresholds <- list(
+    manufacturer = MANUFACTURER_THRESHOLD,
+    universal    = th[["Universal"]],
+    sex          = th[as.character(d$sex)],
+    age          = th[as.character(d$age_grp)],
+    age_sex      = th[as.character(d$age_sex)]
+  )
+  sapply(row_thresholds, function(t) screen_metrics(d$cad_score >= t, d$pos))
+}
+
+# --- Helper Function: complete procedure on one dataset, as a named vector ---
+# Names are quantity|strategy|item; differences are each strategy minus universal.
+run_procedure <- function(d) {
+  th   <- select_thresholds(d)
+  m    <- evaluate_strategies(d, th)
+  dm   <- (m - m[, "universal"])[c("tests", "found", "sens", "spec", "nnt"), ]
+  flat <- function(x, prefix) {
+    setNames(as.vector(x), paste(prefix, rep(colnames(x), each = nrow(x)), rownames(x), sep = "|"))
+  }
+  c(setNames(th, paste0("threshold||", names(th))),
+    flat(m, "metric"), flat(dm, "diff"),
+    "check||min_pos" = min(table(d$age_sex[d$pos]), table(d$age_band[d$pos])))
+}
+
+# --- Helper Function: Wilson score CI ---
+wilson_ci <- function(x, n, conf = 0.95) {
+  if (is.na(x) || is.na(n) || n == 0) return(c(lo = NA_real_, hi = NA_real_))
+  z   <- qnorm(1 - (1 - conf) / 2)
+  p   <- x / n
+  den <- 1 + z^2 / n
+  ctr <- (p + z^2 / (2 * n)) / den
+  hwd <- z * sqrt(p * (1 - p) / n + z^2 / (4 * n^2)) / den
+  c(lo = max(0, ctr - hwd), hi = min(1, ctr + hwd))
+}
+
+# --- Helper Function: percentile CI (type 1 keeps thresholds on the grid) ---
+pct_ci <- function(x) quantile(x, c(0.025, 0.975), type = 1, names = FALSE)
+
+# --- Display formatting ---
+fmt_num <- function(x, digits = 0) {
+  sub("^-", "−", formatC(round(x, digits) + 0, format = "f", digits = digits, big.mark = ","))
+}
+fmt_ci <- function(lo, hi, digits = 0) {
+  sep <- if_else(round(lo, digits) < 0 | round(hi, digits) < 0, " to ", "–")
+  paste0("(", fmt_num(lo, digits), sep, fmt_num(hi, digits), ")")
+}
+fmt_est_ci <- function(est, lo, hi, digits = 0) paste(fmt_num(est, digits), fmt_ci(lo, hi, digits))
+fmt_t <- function(x) sprintf("%.2f", x)
+
+# --- Helper Function: strategy labels with their thresholds ---
+strategy_labels <- function(th) c(
+  manufacturer = paste0("Manufacturer default (", fmt_t(MANUFACTURER_THRESHOLD), ")"),
+  universal    = paste0("Universal (", fmt_t(th[["Universal"]]), ")"),
+  sex          = paste0("Sex-stratified (Female = ", fmt_t(th[["Female"]]),
+                        ", Male = ", fmt_t(th[["Male"]]), ")"),
+  age          = paste0("Age-stratified (15–44 years = ", fmt_t(th[["15–44"]]),
+                        ", ≥45 years = ", fmt_t(th[["≥45"]]), ")"),
+  age_sex      = paste0("Age- and sex-stratified (Female 15–44 = ", fmt_t(th[["Female 15–44"]]),
+                        ", Male 15–44 = ", fmt_t(th[["Male 15–44"]]),
+                        ", Female ≥45 = ", fmt_t(th[["Female ≥45"]]),
+                        ", Male ≥45 = ", fmt_t(th[["Male ≥45"]]), ")")
+)
+
+# --- Helper Function: write one table as CSV (numbers), HTML (gt) and DOCX (flextable) ---
+# widths: DOCX column widths (inches)
+write_table <- function(num, disp, labels, title, notes, name, widths, group = NULL) {
+  readr::write_csv(num, here("output", "tables", paste0(name, ".csv")), na = "")
+
+  label_col <- setdiff(names(disp), group)[1]
+  gt_tbl <- gt(disp, groupname_col = group) %>%
+    tab_header(title = md(paste0("**", title, "**"))) %>%
+    cols_label(.list = labels) %>%
+    cols_align("right", columns = -all_of(c(label_col, group))) %>%
+    cols_align("left", columns = all_of(label_col)) %>%
+    tab_style(cell_text(whitespace = "nowrap"), locations = cells_body(columns = -all_of(c(label_col, group)))) %>%
+    tab_style(cell_text(weight = "bold"), locations = cells_row_groups())
+  for (note in notes) gt_tbl <- tab_source_note(gt_tbl, note)
+  gtsave(gt_tbl, here("output", "tables", paste0(name, ".html")))
+
+  if (is.null(group)) {
+    ft <- flextable(disp)
+  } else {
+    grouped <- as_grouped_data(disp, groups = group)
+    ft <- as_flextable(grouped, hide_grouplabel = TRUE) %>%
+      bold(i = which(!is.na(grouped[[group]])), part = "body")
+  }
+  ft <- ft %>%
+    set_header_labels(values = labels) %>%
+    set_caption(caption = as_paragraph(as_chunk(
+      title, props = fp_text_default(bold = TRUE, font.family = "Arial", font.size = 10)))) %>%
+    add_footer_lines(values = notes) %>%
+    align(j = -1, align = "right", part = "body") %>%
+    align(j = -1, align = "right", part = "header") %>%
+    font(fontname = "Arial", part = "all") %>%
+    fontsize(size = 8, part = "all") %>%
+    padding(padding.top = 1, padding.bottom = 1, padding.left = 2, padding.right = 2, part = "all") %>%
+    height_all(height = 0.16, part = "all") %>%
+    hrule(rule = "atleast", part = "all") %>%
+    width(width = widths) %>%
+    set_table_properties(layout = "fixed")
+  save_as_docx(ft, path = here("output", "tables", paste0(name, ".docx")),
+               pr_section = prop_section(page_size = page_size(orient = "landscape")))
+  gt_tbl
+}
+```
+
+# Analysis Dataset
+
+```{r}
+#| label: load-data
+
+rds_file <- if (file.exists(params$rds_path)) params$rds_path else here(params$rds_path)
+
+dat <- readRDS(rds_file) %>%
+  transmute(
+    country  = factor(unname(ORG_TO_COUNTRY[org]), levels = unname(ORG_TO_COUNTRY)),
+    cad_score,
+    pos      = ref_std == "Positive",
+    sex      = factor(sex, levels = c("Female", "Male")),
+    age_grp  = factor(if_else(age < YOUNG_OLD_CUTOFF, "15–44", "≥45"), levels = c("15–44", "≥45")),
+    age_sex  = factor(paste(sex, age_grp),
+                      levels = c("Female 15–44", "Male 15–44", "Female ≥45", "Male ≥45")),
+    age_band = cut(age, AGE_BREAKS_TABLE1, AGE_LABELS_TABLE1, right = FALSE)
+  )
+stopifnot(!anyNA(dat))
+
+N_ALL <- nrow(dat)
+N_POS <- sum(dat$pos)
+
+cat("Dataset:", rds_file, "\nN:", N_ALL, "  Xpert-positive:", N_POS, "\n")
+dat %>% group_by(country) %>% summarise(n = n(), xpert_pos = sum(pos))
+```
+
+# Bootstrap of the Threshold-Selection Procedure
+
+Each resample draws participants with replacement within each country, re-selects every threshold with the same rule, and recomputes all five strategies. Point estimates are from the full data; 95% CIs are percentile intervals. Differences from the universal strategy are paired within each resample.
+
+```{r}
+#| label: bootstrap
+
+point <- run_procedure(dat)
+
+# Resample within country
+set.seed(SEED)
+rows_by_country <- split(seq_len(N_ALL), dat$country)
+boot_time <- system.time(
+  boot <- t(vapply(seq_len(B_BOOT), function(b) {
+    idx <- unlist(lapply(rows_by_country, function(r) r[sample.int(length(r), replace = TRUE)]),
+                  use.names = FALSE)
+    run_procedure(dat[idx, ])
+  }, point))
+)
+cat("B =", B_BOOT, " elapsed:", round(boot_time[["elapsed"]], 1), "s\n")
+
+summ <- tibble(
+  key = names(point), est = unname(point),
+  lo  = apply(boot, 2, function(x) pct_ci(x)[1]),
+  hi  = apply(boot, 2, function(x) pct_ci(x)[2])
+) %>%
+  separate_wider_delim(key, delim = "|", names = c("quantity", "strategy", "item"))
+
+th_point  <- setNames(summ$est, summ$item)[summ$quantity == "threshold"]
+labels_pt <- strategy_labels(th_point)
+min_pos_boot <- min(boot[, "check||min_pos"])
+```
+
+# Table 3: Impact Analysis with 95% CIs
+
+```{r}
+#| label: table3-ci
+
+# Bootstrap CIs for specificity, NNT and differences; Wilson CI for sensitivity
+t3_pt_items <- c("tests", "found", "missed", "sens")
+t3_ci_items <- c("spec", "nnt", "diff_tests", "diff_found", "diff_spec", "diff_nnt")
+
+t3_num <- summ %>%
+  filter(quantity %in% c("metric", "diff")) %>%
+  mutate(item = if_else(quantity == "diff", paste0("diff_", item), item)) %>%
+  select(strategy, item, est, lo, hi) %>%
+  pivot_wider(names_from = item, values_from = c(est, lo, hi), names_glue = "{item}_{.value}") %>%
+  mutate(
+    across(starts_with("diff_"), ~ if_else(strategy == "universal", NA_real_, .x)),
+    sens_wilson_lo = map_dbl(found_est, ~ wilson_ci(.x, N_POS)[["lo"]]),
+    sens_wilson_hi = map_dbl(found_est, ~ wilson_ci(.x, N_POS)[["hi"]]),
+    diff_tests_boot_median = map_dbl(strategy, ~ if (.x == "universal") NA_real_ else
+      median(boot[, paste0("diff|", .x, "|tests")])),
+    share_fewer_tests_than_universal = map_dbl(strategy, ~ if (.x == "universal") NA_real_ else
+      mean(boot[, paste0("diff|", .x, "|tests")] < 0)),
+    label    = labels_pt[strategy],
+    strategy = factor(strategy, levels = STRATEGIES)
+  ) %>%
+  arrange(strategy) %>%
+  select(strategy, label, all_of(paste0(t3_pt_items, "_est")),
+         all_of(paste(rep(t3_ci_items, each = 3), c("est", "lo", "hi"), sep = "_")),
+         sens_wilson_lo, sens_wilson_hi, diff_tests_boot_median, share_fewer_tests_than_universal)
+
+t3_disp <- t3_num %>%
+  transmute(
+    Strategy = label,
+    Tests    = fmt_num(tests_est),
+    Found    = fmt_num(found_est),
+    Missed   = fmt_num(missed_est),
+    Sens     = fmt_est_ci(100 * sens_est, 100 * sens_wilson_lo, 100 * sens_wilson_hi, 1),
+    Spec     = fmt_est_ci(100 * spec_est, 100 * spec_lo, 100 * spec_hi, 1),
+    NNT      = fmt_est_ci(nnt_est, nnt_lo, nnt_hi, 1),
+    dTests   = if_else(strategy == "universal", "Reference",
+                       fmt_est_ci(diff_tests_est, diff_tests_lo, diff_tests_hi)),
+    dFound   = if_else(strategy == "universal", "Reference",
+                       fmt_est_ci(diff_found_est, diff_found_lo, diff_found_hi))
+  )
+
+fallback_note <- if (point[["check||min_pos"]] >= MIN_POS_FOR_THRESHOLD && min_pos_boot >= MIN_POS_FOR_THRESHOLD) {
+  sprintf("The rule that strata with fewer than %d Xpert-positive participants use the manufacturer default (0.50) did not apply: every stratum had at least %d Xpert-positive participants in the pooled data and at least %d in every bootstrap resample.",
+          MIN_POS_FOR_THRESHOLD, as.integer(point[["check||min_pos"]]), as.integer(min_pos_boot))
+} else {
+  sprintf("Strata with fewer than %d Xpert-positive participants used the manufacturer default (0.50); this applied in %d of %s bootstrap resamples.",
+          MIN_POS_FOR_THRESHOLD, sum(boot[, "check||min_pos"] < MIN_POS_FOR_THRESHOLD), fmt_num(B_BOOT))
+}
+
+t3_notes <- c(
+  sprintf("Pooled analysis dataset: N = %s; %s Xpert-positive. Strategies 2–5 use, for each stratum, the highest qXR threshold (0.01 grid, 0.01 to 0.99) that achieves at least 90%% sensitivity in that stratum; thresholds are shown in parentheses.",
+          fmt_num(N_ALL), fmt_num(N_POS)),
+  sprintf("95%% CI for specificity, NNT and the differences: percentile interval from %s bootstrap resamples drawn within each country (each resample keeps the four cohort sizes). In every resample all thresholds were re-selected with the same rule. Differences from the universal strategy are paired within each resample; the universal strategy is the reference.",
+          fmt_num(B_BOOT)),
+  "Sensitivity: Wilson score 95% CI at the selected threshold.",
+  fallback_note,
+  sprintf("NNT, number needed to test (tests used divided by cases found). Missed = %s minus cases found.", fmt_num(N_POS))
+)
+
+table3_ci <- write_table(
+  num    = t3_num,
+  disp   = t3_disp,
+  labels = list(Strategy = "Screening strategy (threshold)", Tests = "Tests used",
+                Found = "Cases found", Missed = "Missed",
+                Sens = "Sensitivity, % (95% CI)", Spec = "Specificity, % (95% CI)",
+                NNT = "NNT (95% CI)", dTests = "Difference in tests vs universal (95% CI)",
+                dFound = "Difference in cases found vs universal (95% CI)"),
+  title  = "Table 3: Impact analysis comparing screening strategies, with bootstrap 95% confidence intervals",
+  notes  = t3_notes,
+  name   = "Table_3_impact_analysis_CI",
+  widths = c(2.45, 0.7, 0.7, 0.5, 0.95, 0.95, 0.7, 1.1, 0.95)
+)
+table3_ci
+```
+
+Paired differences from the universal strategy in specificity and NNT (computed in the same resamples; not shown in Table 3):
+
+```{r}
+#| label: table3-other-differences
+
+t3_num %>%
+  filter(strategy != "universal") %>%
+  transmute(
+    Strategy = label,
+    `Specificity, percentage points` = fmt_est_ci(100 * diff_spec_est, 100 * diff_spec_lo, 100 * diff_spec_hi, 1),
+    NNT = fmt_est_ci(diff_nnt_est, diff_nnt_lo, diff_nnt_hi, 2)
+  ) %>%
+  gt() %>%
+  cols_align("right", columns = -1)
+```
+
+# Supp Table S5: Bootstrap 95% CIs for the Selected Thresholds
+
+```{r}
+#| label: supp-table-s5
+
+S5_GROUP <- c(
+  Universal = "All participants",
+  Female = "Sex", Male = "Sex",
+  `15–44` = "Age group", `≥45` = "Age group",
+  `Female 15–44` = "Age group and sex", `Male 15–44` = "Age group and sex",
+  `Female ≥45` = "Age group and sex", `Male ≥45` = "Age group and sex",
+  setNames(rep("Ten-year age band (Figure 2)", 6), AGE_LABELS_TABLE1)
+)
+
+stratum_counts <- function(g) {
+  tibble(stratum = levels(g), n = as.vector(table(g)), n_pos = as.vector(table(g[dat$pos])))
+}
+counts <- bind_rows(
+  tibble(stratum = "Universal", n = N_ALL, n_pos = N_POS),
+  stratum_counts(dat$sex), stratum_counts(dat$age_grp),
+  stratum_counts(dat$age_sex), stratum_counts(dat$age_band)
+)
+
+threshold_pair <- function(a, b) {
+  x  <- round(boot[, paste0("threshold||", a)] - boot[, paste0("threshold||", b)], 2)
+  ci <- pct_ci(x)
+  tibble(group = "Paired difference", stratum = paste(a, "−", b),
+         est = round(th_point[[a]] - th_point[[b]], 2), lo = ci[1], hi = ci[2],
+         share_above_zero = mean(x > 0))
+}
+
+s5_num <- summ %>%
+  filter(quantity == "threshold") %>%
+  select(stratum = item, est, lo, hi) %>%
+  left_join(counts, by = "stratum") %>%
+  mutate(group = S5_GROUP[stratum]) %>%
+  bind_rows(threshold_pair("Male", "Female"), threshold_pair("≥45", "15–44")) %>%
+  select(group, stratum, n, n_pos, est, lo, hi, share_above_zero)
+
+s5_disp <- s5_num %>%
+  transmute(
+    group,
+    Stratum = case_when(
+      stratum == "Universal"          ~ "Universal threshold",
+      group == "Sex"                  ~ stratum,
+      group == "Paired difference"    ~ str_replace_all(stratum, c("≥45" = "≥45 years", "15–44$" = "15–44 years")),
+      str_detect(stratum, "^(Female|Male) ") ~ str_replace(stratum, "^(Female|Male) (.*)$", "\\1, \\2 years"),
+      TRUE                            ~ paste(stratum, "years")
+    ),
+    N         = if_else(is.na(n), "", fmt_num(n)),
+    Positives = if_else(is.na(n_pos), "", fmt_num(n_pos)),
+    Threshold = paste(fmt_t(est), if_else(lo < 0 | hi < 0,
+                                          paste0("(", sub("^-", "−", fmt_t(lo)), " to ", sub("^-", "−", fmt_t(hi)), ")"),
+                                          paste0("(", fmt_t(lo), "–", fmt_t(hi), ")")))
+  )
+
+s5_notes <- c(
+  sprintf("Selected threshold: the highest qXR threshold (0.01 grid, 0.01 to 0.99) achieving at least 90%% sensitivity among the Xpert-positive participants in the stratum, in the pooled analysis dataset (N = %s; %s Xpert-positive).",
+          fmt_num(N_ALL), fmt_num(N_POS)),
+  sprintf("95%% CI: percentile interval from %s bootstrap resamples drawn within each country, with every threshold re-selected in each resample. Paired differences are computed within each resample.",
+          fmt_num(B_BOOT)),
+  "Ten-year age bands are those shown in Figure 2.",
+  fallback_note
+)
+
+supp_table_s5 <- write_table(
+  num    = s5_num,
+  disp   = s5_disp,
+  labels = list(Stratum = "Stratum", N = "N", Positives = "Xpert-positive",
+                Threshold = "Selected threshold (95% CI)"),
+  title  = "Supplementary Table S5: Selected qXR thresholds with bootstrap 95% confidence intervals",
+  notes  = s5_notes,
+  name   = "Supp_Table_S5_threshold_bootstrap_CI",
+  widths = c(2.6, 0.9, 1.1, 1.7),
+  group  = "group"
+)
+supp_table_s5
+```
+
+# Supp Table S6: Leave-One-Country-Out Evaluation
+
+For each country, the thresholds for strategies 2–5 are selected on the other three countries pooled and applied unchanged to the held-out country. The country's own in-sample universal threshold is shown for comparison.
+
+```{r}
+#| label: supp-table-s6
+
+loco <- map(levels(dat$country), function(ctry) {
+  train <- dat[dat$country != ctry, ]
+  test  <- dat[dat$country == ctry, ]
+  th    <- select_thresholds(train)
+  own   <- pick_threshold(test$cad_score[test$pos])
+  m     <- cbind(evaluate_strategies(test, th),
+                 own_universal = screen_metrics(test$cad_score >= own, test$pos))
+  n_neg <- nrow(test) - sum(test$pos)
+  rows  <- tibble(
+    country = ctry, n = nrow(test), n_pos = sum(test$pos),
+    strategy = colnames(m),
+    label = c(strategy_labels(th), own_universal = paste0("Own universal threshold, in-sample (", fmt_t(own), ")"))[colnames(m)],
+    tests = m["tests", ], found = m["found", ], missed = m["missed", ],
+    sens = m["sens", ], spec = m["spec", ], nnt = m["nnt", ]
+  ) %>%
+    mutate(
+      sens_lo = map_dbl(found, ~ wilson_ci(.x, sum(test$pos))[["lo"]]),
+      sens_hi = map_dbl(found, ~ wilson_ci(.x, sum(test$pos))[["hi"]]),
+      spec_lo = map_dbl(tests - found, ~ wilson_ci(n_neg - .x, n_neg)[["lo"]]),
+      spec_hi = map_dbl(tests - found, ~ wilson_ci(n_neg - .x, n_neg)[["hi"]])
+    )
+  list(rows = rows,
+       thresholds = c(as.list(th[c("Universal", "Female", "Male", "15–44", "≥45",
+                                   "Female 15–44", "Male 15–44", "Female ≥45", "Male ≥45")]),
+                      own_universal = own),
+       min_pos_train = min(table(train$age_sex[train$pos])))
+}) %>% set_names(levels(dat$country))
+
+s6_num <- map_dfr(loco, "rows")
+min_pos_loco <- min(map_dbl(loco, "min_pos_train"))
+
+s6_disp <- s6_num %>%
+  transmute(
+    group    = sprintf("%s held out (N = %s; %s Xpert-positive)", country, fmt_num(n), fmt_num(n_pos)),
+    Strategy = label,
+    Tests    = fmt_num(tests),
+    Found    = fmt_num(found),
+    Missed   = fmt_num(missed),
+    Sens     = fmt_est_ci(100 * sens, 100 * sens_lo, 100 * sens_hi, 1),
+    Spec     = fmt_est_ci(100 * spec, 100 * spec_lo, 100 * spec_hi, 1),
+    NNT      = fmt_num(nnt, 1)
+  )
+
+s6_notes <- c(
+  "For each country, the thresholds for strategies 2–5 were selected on the other three countries pooled, with the same rule as in Table 3, and applied unchanged to the held-out country; the thresholds applied are shown in parentheses. The manufacturer default (0.50) is shown for reference.",
+  "Own universal threshold, in-sample: the held-out country's own universal threshold, selected and evaluated in that country (as in Supplementary Table S3), shown for comparison.",
+  if (min_pos_loco >= MIN_POS_FOR_THRESHOLD) {
+    sprintf("The fallback to 0.50 for strata with fewer than %d Xpert-positive participants did not apply: every stratum had at least %d Xpert-positive participants in each derivation set.",
+            MIN_POS_FOR_THRESHOLD, as.integer(min_pos_loco))
+  } else {
+    sprintf("Strata with fewer than %d Xpert-positive participants in a derivation set used the manufacturer default (0.50).", MIN_POS_FOR_THRESHOLD)
+  },
+  "95% CI: Wilson score interval. NNT, number needed to test (tests used divided by cases found)."
+)
+
+supp_table_s6 <- write_table(
+  num    = s6_num,
+  disp   = s6_disp,
+  labels = list(Strategy = "Screening strategy (thresholds applied)", Tests = "Tests used",
+                Found = "Cases found", Missed = "Missed", Sens = "Sensitivity, % (95% CI)",
+                Spec = "Specificity, % (95% CI)", NNT = "NNT"),
+  title  = "Supplementary Table S6: Leave-one-country-out evaluation of the threshold strategies",
+  notes  = s6_notes,
+  name   = "Supp_Table_S6_leave_one_country_out",
+  widths = c(3.3, 0.8, 0.8, 0.7, 1.3, 1.3, 0.6),
+  group  = "group"
+)
+supp_table_s6
+```
+
+# Session Info
+
+```{r}
+#| label: session-info
+
+session_info()
+```
