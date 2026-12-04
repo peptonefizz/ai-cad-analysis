@@ -22,20 +22,25 @@ execute:
 
 # Setup {.unnumbered}
 
-This document reproduces the manuscript tables and figures for evaluating AI-CAD (qXR) diagnostic performance for TB detection across four countries: Bangladesh, Nigeria, Viet Nam, and Zambia. The analysis loads a pre-cleaned RDS produced by `01-data-exploration.qmd`; the full cleaning history is documented there.
+This document reproduces the manuscript tables and figures for evaluating AI-CAD (qXR) diagnostic performance for TB detection across four countries: Bangladesh, Nigeria, Viet Nam, and Zambia.
 
 ## Packages and Helper Functions
 
 ```{r}
 #| label: setup
 
-# ── Constants ──────────────────────────────────────────────────────────────
+# --- Constants ---
 YOUNG_OLD_CUTOFF    <- 45
 AGE_BREAKS_TABLE1   <- c(15, 25, 35, 45, 55, 65, Inf)
 AGE_LABELS_TABLE1   <- c("15–24","25–34","35–44","45–54","55–64","≥65")
 MANUFACTURER_THRESHOLD <- 0.50
 TARGET_SENSITIVITY  <- 0.90
 MIN_POS_FOR_THRESHOLD <- 5
+
+# Display labels for age_group and strat_group
+AGE_GROUP_LABELS   <- c(Young = "15–44 years", Old = "≥45 years")
+STRAT_GROUP_LABELS <- c(Young_Female = "Female 15–44", Young_Male = "Male 15–44",
+                        Old_Female   = "Female ≥45",   Old_Male   = "Male ≥45")
 
 ORG_TO_COUNTRY <- c(
   icddrb = "Bangladesh", JHF = "Nigeria",
@@ -57,7 +62,7 @@ pacman::p_load(
   sessioninfo
 )
 
-# Output directories (created once so a fresh clone renders cleanly)
+# Output directories
 for (d in c(
   here("output", "figures"),
   here("output", "tables"),
@@ -69,22 +74,17 @@ get_clinical_threshold <- function(data_subset, target_sens = 0.90) {
   pos_data <- data_subset %>% filter(ref_std == "Positive")
   actual_positives <- nrow(pos_data)
 
-  # Safety net for tiny subgroups: fewer than MIN_POS_FOR_THRESHOLD positives makes
-  # sensitivity estimates unreliable, so fall back to MANUFACTURER_THRESHOLD.
+  # Too few positives: use the manufacturer threshold
   if (actual_positives < MIN_POS_FOR_THRESHOLD) return(MANUFACTURER_THRESHOLD)
 
-  # round(): seq() returns inexact doubles (e.g. 0.35000000000000003) which are
-  # strictly greater than the value printed via sprintf("%.2f"), so a reader
-  # re-applying the published threshold would not reproduce the table.
+  # round() so the thresholds match the printed values
   thresholds_to_test <- round(seq(0.01, 0.99, by = 0.01), 2)
   sensitivities <- sapply(thresholds_to_test, function(t) {
     sum(pos_data$cad_score >= t, na.rm = TRUE) / actual_positives
   })
 
   valid_indices <- which(sensitivities >= target_sens)
-  # If no threshold achieves the target sensitivity (e.g. data too sparse or
-  # target unachievable), return 0.01 (lowest threshold = flag almost everyone)
-  # so downstream code can still run without NA propagation.
+  # No threshold reaches the target: use the lowest threshold
   if (length(valid_indices) == 0) return(0.01)
   return(max(thresholds_to_test[valid_indices]))
 }
@@ -98,19 +98,6 @@ wilson_ci <- function(x, n, conf = 0.95) {
   ctr <- (p + z^2 / (2 * n)) / den
   hwd <- z * sqrt(p * (1 - p) / n + z^2 / (4 * n^2)) / den
   c(lo = max(0, ctr - hwd), hi = min(1, ctr + hwd))
-}
-
-# --- Helper Functions: Between-site heterogeneity (Table 1) ---
-std_residuals <- function(tbl) {
-  suppressWarnings(chisq.test(tbl, correct = FALSE))$stdres
-}
-
-# Each cell's share (%) of its table's chi-square statistic. Used to pick out the
-# cells that actually drive the difference: unlike residual significance, this
-# does not saturate as N grows.
-chisq_contrib <- function(tbl) {
-  chi <- suppressWarnings(chisq.test(tbl, correct = FALSE))
-  chi$residuals^2 / as.numeric(chi$statistic) * 100
 }
 
 # --- Helper Function: Calculate sensitivity/specificity by group ---
@@ -193,28 +180,25 @@ generate_impact_rows <- function(df_sub, location_name) {
     group_by(sex) %>%
     reframe(t = get_clinical_threshold(pick(everything())))
   lbl_sex <- paste0("3. Sex-Stratified @ 90% Sens (",
-                     paste(t_sex$sex, sprintf("%.2f", t_sex$t), sep = "=", collapse = ", "), ")")
+                     paste(t_sex$sex, sprintf("%.2f", t_sex$t), sep = " = ", collapse = ", "), ")")
   r3 <- calc_impact_stats(df_sub %>% left_join(t_sex, by = "sex"), "t", lbl_sex, local_total_pos)
 
   # Row 4: Age-Stratified
   t_age <- df_sub %>%
     group_by(age_group) %>%
     reframe(t = get_clinical_threshold(pick(everything())))
+  t_age <- t_age %>% arrange(match(age_group, names(AGE_GROUP_LABELS)))
   lbl_age <- paste0("4. Age-Stratified @ 90% Sens (",
-                     paste(t_age$age_group, sprintf("%.2f", t_age$t), sep = "=", collapse = ", "), ")")
+                     paste(AGE_GROUP_LABELS[t_age$age_group], sprintf("%.2f", t_age$t), sep = " = ", collapse = ", "), ")")
   r4 <- calc_impact_stats(df_sub %>% left_join(t_age, by = "age_group"), "t", lbl_age, local_total_pos)
 
   # Row 5: Age & Sex-Stratified
   t_full <- df_sub %>%
     group_by(strat_group) %>%
     reframe(t = get_clinical_threshold(pick(everything())))
-  t_full_lbl <- t_full %>% mutate(label_name = case_when(
-    strat_group == "Young_Female" ~ "YF", strat_group == "Young_Male" ~ "YM",
-    strat_group == "Old_Female" ~ "OF", strat_group == "Old_Male" ~ "OM",
-    TRUE ~ strat_group
-  ))
+  t_full_lbl <- t_full %>% arrange(match(strat_group, names(STRAT_GROUP_LABELS)))
   lbl_full <- paste0("5. Age and Sex-Stratified @ 90% Sens (",
-                      paste(t_full_lbl$label_name, sprintf("%.2f", t_full_lbl$t), sep = "=", collapse = ", "), ")")
+                      paste(STRAT_GROUP_LABELS[t_full_lbl$strat_group], sprintf("%.2f", t_full_lbl$t), sep = " = ", collapse = ", "), ")")
   r5 <- calc_impact_stats(df_sub %>% left_join(t_full, by = "strat_group"), "t", lbl_full, local_total_pos)
 
   bind_rows(r1, r2, r3, r4, r5) %>% mutate(Location = location_name)
@@ -227,12 +211,6 @@ save_figure <- function(name, plot, w = 12, h = 8) {
 }
 
 # --- Shared plot theme ---
-# Figures are authored at the true print width (7 in) so ggplot's literal point
-# sizes ARE the print sizes. OUP requires >= 7 pt at print size; the manuscript
-# places figures at the 6.26 in body width, a residual 0.894x scale, so the
-# authored floor is 8 pt (8 * 0.894 = 7.15 pt). Nothing here may go below 8.
-MIN_TEXT_PT <- 8
-
 my_theme <- theme_minimal(base_size = 10, base_family = "Arial") +
   theme(
     plot.title        = element_text(face = "bold", size = 10, hjust = 0, margin = margin(b = 4)),
@@ -256,13 +234,10 @@ my_theme <- theme_minimal(base_size = 10, base_family = "Arial") +
 
 update_geom_defaults("text",  list(family = "Arial"))
 update_geom_defaults("label", list(family = "Arial"))
-# Make Arial the default text family too, so patchwork plot_annotation titles/tags/captions
-# (which build on the default theme, not my_theme) also render in Arial rather than Helvetica.
+# Arial for patchwork annotations as well
 theme_update(text = element_text(family = "Arial"))
 
-# PDF device for saved figures: prefer cairo_pdf, which embeds the real Arial via fontconfig.
-# If a working cairo/XQuartz stack is absent, fall back to base pdf with Arial aliased to
-# Helvetica (Arial's metric-equivalent) so PDFs still regenerate instead of silently failing.
+# PDF device: cairo_pdf if available, otherwise pdf with Arial mapped to Helvetica
 PDF_DEVICE <- tryCatch({
   .f <- tempfile(fileext = ".pdf")
   ggsave(.f, ggplot() + annotate("text", x = 1, y = 1, label = "x", family = "Arial"),
@@ -275,18 +250,10 @@ PDF_DEVICE <- tryCatch({
 
 # Analysis Dataset
 
-The public distribution of this repository ships a pre-cleaned RDS (`data/clean/all_data_clean.rds`). Harmonization details are documented in the paper methods; raw data and the cleaning pipeline are held internally.
-
-The pooled sample combined seven datasets from six countries. Participants younger than 15 years were excluded, as were records with missing qXR score, sex, or age, or with inconclusive GeneXpert results (invalid, error, or not done); "Trace" GeneXpert results were reclassified as Positive. The final analysis dataset comprised four country-organization cohorts: icddrb (Bangladesh), JHF (Nigeria), FIT (Viet Nam), and cidrz (Zambia).
-
-**Inclusion criteria for the analysis dataset:**
-
-- Age >= 15 years
-- Organizations: icddrb (Bangladesh), JHF (Nigeria), FIT (Viet Nam), cidrz (Zambia)
+The analysis dataset (`data/clean/all_data_clean.rds`) contains participants aged 15 years or older from four cohorts: icddrb (Bangladesh), JHF (Nigeria), FIT (Viet Nam), and cidrz (Zambia). Records with a missing qXR score, sex or age, or without a positive or negative Xpert result (invalid, error or not done), are not included. Xpert "Trace" results are counted as positive.
 
 ```{r}
 #| label: load-data
-# RDS produced by 01-data-exploration.qmd § Build Analysis Dataset
 all_data <- readRDS(here("data", "clean", "all_data_clean.rds"))
 ```
 
@@ -298,7 +265,7 @@ cat("TB+ cases:", sum(all_data$ref_std == "Positive"), "\n")
 
 # Table 1: Demographics
 
-Summary of demographic characteristics, AI-CAD score distribution, and GeneXpert results across the four study sites. Each column represents a country, with overall totals.
+Summary of demographic characteristics, AI-CAD score distribution, and Xpert results across the four study sites. Each column represents a country, with overall totals.
 
 ```{r}
 #| label: table1
@@ -322,33 +289,6 @@ base_data <- all_data %>%
     ), levels = c("< 0.1", "0.1 - < 0.5", ">= 0.5"))
   )
 
-# --- Between-site tests and post-hoc cell contributions ---
-# Site x level cross-tabs drive both the global test (add_p below) and the
-# cell-level post-hoc marks.
-TABLE1_CAT_VARS <- c("age_group", "sex", "qxr_group", "xpert")
-CONTRIB_FLAG    <- 10   # % of a variable's chi-square for a cell to be marked
-
-t1_xtabs   <- map(set_names(TABLE1_CAT_VARS), ~ table(base_data$org, base_data[[.x]]))
-t1_resid   <- map(t1_xtabs, std_residuals)
-t1_contrib <- map(t1_xtabs, chisq_contrib)
-T1_N_CELLS <- sum(map_int(t1_xtabs, length))
-T1_Z_CRIT  <- qnorm(1 - 0.025 / T1_N_CELLS)   # Bonferroni, two-sided, all cells
-
-# Append a marker to country cells that contribute >= CONTRIB_FLAG% of their
-# variable's chi-square. stat_1..stat_4 follow the org factor levels set above.
-flag_contrib_cells <- function(tb) {
-  for (v in TABLE1_CAT_VARS) {
-    contrib <- t1_contrib[[v]]
-    for (i in seq_len(nrow(contrib))) {
-      stat_col <- paste0("stat_", i)
-      hit <- tb$variable == v & tb$row_type == "level" &
-             tb$label %in% colnames(contrib)[contrib[i, ] >= CONTRIB_FLAG]
-      tb[[stat_col]][hit] <- paste0(tb[[stat_col]][hit], "†")
-    }
-  }
-  tb
-}
-
 # Build 5-part table (median age row first, then categorical parts)
 tbl_part0 <- base_data %>%
   tbl_summary(
@@ -357,54 +297,41 @@ tbl_part0 <- base_data %>%
     statistic = list(age ~ "{median} ({p25}, {p75})"),
     digits    = list(age ~ 0),
     missing   = "no"
-  ) %>% add_overall() %>% add_p(test = list(age ~ "kruskal.test"))
+  ) %>% add_overall()
 
 tbl_part1 <- base_data %>%
   tbl_summary(by = org, include = age_group, label = list(age_group ~ "Age Groups"),
               missing = "no", digits = list(all_categorical() ~ c(0, 1))) %>%
-  add_overall() %>% add_p(test = list(all_categorical() ~ "chisq.test"))
+  add_overall()
 
 tbl_part2 <- base_data %>%
   tbl_summary(by = org, include = sex, label = list(sex ~ "Sex"),
               missing = "no", digits = list(all_categorical() ~ c(0, 1))) %>%
-  add_overall() %>% add_p(test = list(all_categorical() ~ "chisq.test"))
+  add_overall()
 
 tbl_part3 <- base_data %>%
   tbl_summary(by = org, include = qxr_group, label = list(qxr_group ~ "AI-CAD Scores"),
               missing = "no", digits = list(all_categorical() ~ c(0, 1))) %>%
-  add_overall() %>% add_p(test = list(all_categorical() ~ "chisq.test"))
+  add_overall()
 
 tbl_part4 <- base_data %>%
-  tbl_summary(by = org, include = xpert, label = list(xpert ~ "GeneXpert Result"),
+  tbl_summary(by = org, include = xpert, label = list(xpert ~ "Xpert result"),
               missing = "no", digits = list(all_categorical() ~ c(0, 1))) %>%
-  add_overall() %>% add_p(test = list(all_categorical() ~ "chisq.test"))
+  add_overall()
 
 Table_1 <- tbl_stack(
   tbls = list(tbl_part0, tbl_part1, tbl_part2, tbl_part3, tbl_part4),
   quiet = TRUE
 ) %>%
-  modify_table_body(~ flag_contrib_cells(.x)) %>%
   modify_header(
     label ~ "**Characteristics**",
     stat_1 ~ "**Bangladesh**\nN = {n}",
     stat_2 ~ "**Nigeria**\nN = {n}",
     stat_3 ~ "**Viet Nam**\nN = {n}",
     stat_4 ~ "**Zambia**\nN = {n}",
-    stat_0 ~ "**Overall**\nN = {n}",
-    p.value ~ "**p-value**"
+    stat_0 ~ "**Overall**\nN = {n}"
   ) %>%
-  modify_footnote(everything() ~ NA) %>%
-  modify_source_note(
-    "p-values compare the four sites: Kruskal-Wallis test for age, Pearson chi-square test for categorical variables."
-  ) %>%
-  modify_source_note(sprintf(
-    "† Cell contributes at least %d%% of its variable's chi-square statistic, i.e. a principal driver of the between-site difference. A significance-based post-hoc mark is uninformative here: %d of the %d cells exceed a Bonferroni-adjusted two-sided alpha of 0.05 (|standardised residual| > %.2f). Standardised residuals and contributions for every cell are given in Supplementary Table S7.",
-    CONTRIB_FLAG,
-    sum(map_int(t1_resid, ~ sum(abs(.x) > T1_Z_CRIT))), T1_N_CELLS, T1_Z_CRIT
-  )) %>%
-  modify_source_note(
-    "The AI-CAD score distribution is the exposure under study, not a baseline covariate; it is tested here only to characterise between-site heterogeneity."
-  )
+  modify_footnote(everything() ~ NA)
 
 Table_1
 
@@ -418,12 +345,12 @@ Table_1 %>%
   save_as_docx(path = here("output", "tables", "Table_1.docx"))
 ```
 
-# Supp Table S1: Score Distribution by AI Score
+# Supp Table S2: Score Distribution by AI Score
 
 Distribution of the study population and TB yield across AI score ranges. Color intensity in the table reflects positivity rate (darker red = higher yield).
 
 ```{r}
-#| label: supp-table-s1
+#| label: supp-table-s2
 
 clean_data_bins <- all_data %>%
   mutate(
@@ -453,15 +380,15 @@ country_stats <- clean_data_bins %>%
   pivot_wider(names_from = country, values_from = c(N_Bin, TB_Count, Positivity),
               names_glue = "{country}_{.value}")
 
-# Join (no filter needed: last bin "0.9 – 1.0" captures qxr == 1.0 via Inf break)
+# Join
 table_data <- overall_stats %>%
   left_join(country_stats, by = "bin_label")
 
 # Build gt table
-supp_table_s1 <- table_data %>%
+supp_table_s2 <- table_data %>%
   gt(rowname_col = "bin_label") %>%
   tab_stubhead(label = "AI Score Range") %>%
-  tab_header(title = "Supp Table S1: Distribution of Population and TB Yield by AI Score Range") %>%
+  tab_header(title = "Supp Table S2: Distribution of Population and TB Yield by AI Score Range") %>%
   tab_spanner(label = "Overall", columns = starts_with("Overall")) %>%
   tab_spanner(label = "Bangladesh", columns = starts_with("Bangladesh")) %>%
   tab_spanner(label = "Nigeria", columns = starts_with("Nigeria")) %>%
@@ -492,15 +419,15 @@ supp_table_s1 <- table_data %>%
   ) %>%
   tab_options(summary_row.background.color = "#f0f0f0")
 
-supp_table_s1
+supp_table_s2
 
 # --- Save ---
-gtsave(supp_table_s1, here("output", "tables", "Supp_Table_S1_bins_distribution.html"))
+gtsave(supp_table_s2, here("output", "tables", "Supp_Table_S2_bins_distribution.html"))
 ```
 
 # Figure 1: Score Distribution and TB Yield by Country {#fig-score-yield}
 
-Distribution of participants and TB yield across qXR abnormality score bands. The top panel shows the pooled distribution; the 2×2 panels below show each country. Bars show the percentage of that cohort's participants falling in each score band; line/dots show TB yield (%). Both series are percentages on the same scale, so the right-hand axis is an identity transform of the left. Numbers on dots = TB+ count per score band; cohort N is in each panel header.
+Distribution of participants and TB yield across qXR abnormality score bands, overall (top) and by country. Bars show the percentage of participants in each score band; the line shows TB yield (%). Numbers on the points are TB+ counts; N is in each panel header.
 
 ```{r}
 #| label: figure1-score-yield
@@ -512,11 +439,7 @@ SCORE_BIN_LABELS  <- c("0.0\u20130.1","0.1\u20130.2","0.2\u20130.3","0.3\u20130.
                         "0.4\u20130.5","0.5\u20130.6","0.6\u20130.7","0.7\u20130.8",
                         "0.8\u20130.9","0.9\u20131.0")
 
-# Bars are each cohort's OWN share of participants, not a raw count. A count
-# axis shared across facets is set by the largest cohort and flattens the rest:
-# under the previous shared limit of GLOBAL_MAX_N * 1.15 = 8,237, Nigeria's
-# tallest bar occupied 2.2% of its panel and Zambia's 9.2%, so the participant
-# distribution — the figure's stated subject — was unreadable for half the sites.
+# Bars: percentage of each cohort's participants
 fig1_data <- all_data %>%
   mutate(
     score_bin = cut(cad_score, breaks = SCORE_BIN_BREAKS, labels = SCORE_BIN_LABELS,
@@ -541,13 +464,11 @@ fig1_data_overall <- all_data %>%
             pct_pos = n_pos / n * 100, .groups = "drop") %>%
   mutate(total_n = sum(n), pct_n = n / total_n * 100)
 
-# Both series are now percentages on one scale, so the secondary axis is an
-# identity transform rather than the arbitrary count-to-percent rescale it was.
 PCT_AXIS_MAX <- ceiling(max(fig1_data$pct_n, fig1_data$pct_pos,
                             fig1_data_overall$pct_n, fig1_data_overall$pct_pos) / 5) * 5 + 5
 PCT_BREAKS   <- seq(0, floor(PCT_AXIS_MAX / 20) * 20, 20)
 
-# Cohort N moves into the panel headers, since the bars no longer carry it.
+# N in the panel headers
 fmt_n <- function(x) format(x, big.mark = ",", trim = TRUE)
 
 fig1_data_overall <- fig1_data_overall %>%
@@ -614,8 +535,6 @@ p_fig1 <- ggplot(fig1_data, aes(x = score_bin)) +
 p_fig1_combined <- (p_fig1_overall / p_fig1) +
   plot_layout(heights = c(1, 2)) +
   plot_annotation(
-    # No in-image title/subtitle/caption: OUP requires captions in the manuscript,
-    # not the image file. All of this text lives in the Figure 1 legend.
     tag_levels = "A",
     theme = theme(plot.tag = element_text(face = "bold", size = 10))
   )
@@ -626,7 +545,7 @@ save_figure("Figure_1_score_distribution_yield", p_fig1_combined, w = 7, h = 6.7
 
 # Table 2: Sensitivity and Specificity at Various Thresholds
 
-Performance metrics calculated at nine threshold levels (0.1 to 0.9) for the overall dataset and each country. The manufacturer default threshold (0.50) is highlighted. "Extra Tests" and "Extra Cases" show the marginal change compared to the next higher threshold.
+Performance metrics calculated at nine threshold levels (0.1 to 0.9) for the overall dataset and each country. Sensitivity and specificity are shown in % with Wilson score 95% confidence intervals. The manufacturer default threshold (0.50) is highlighted. "Extra Tests" and "Extra Cases" show the marginal change compared to the next higher threshold.
 
 ```{r}
 #| label: table2
@@ -638,6 +557,13 @@ t2_data <- all_data %>%
   )
 
 thresholds <- round(seq(0.1, 0.9, by = 0.1), 2)
+
+# Percentage with Wilson 95% CI
+fmt_pct_ci <- function(x, n) {
+  if (n == 0) return(NA_character_)
+  ci <- wilson_ci(x, n)
+  sprintf("%.1f (%.1f–%.1f)", 100 * x / n, 100 * ci[["lo"]], 100 * ci[["hi"]])
+}
 
 # Overall metrics
 overall_results <- map_dfr(thresholds, function(current_threshold) {
@@ -652,8 +578,8 @@ overall_results <- map_dfr(thresholds, function(current_threshold) {
     threshold = current_threshold,
     Count_N = TP + FP,
     TP_Count = TP,
-    Overall_Sensitivity = TP / total_pos,
-    Overall_Specificity = TN / total_neg
+    Overall_Sensitivity = fmt_pct_ci(TP, total_pos),
+    Overall_Specificity = fmt_pct_ci(TN, total_neg)
   )
 }) %>%
   arrange(desc(threshold)) %>%
@@ -677,8 +603,8 @@ country_results <- t2_data %>%
         TN <- sum(cd$cad_score < t & cd$ref_std == "Negative")
         tibble(
           threshold = t,
-          Sensitivity = if_else(total_pos > 0, TP / total_pos, NA_real_),
-          Specificity = if_else(total_neg > 0, TN / total_neg, NA_real_)
+          Sensitivity = fmt_pct_ci(TP, total_pos),
+          Specificity = fmt_pct_ci(TN, total_neg)
         )
       })
     })
@@ -702,15 +628,16 @@ final_table2 <- country_results %>%
   tab_spanner(label = "Zambia", columns = ends_with("_Zambia")) %>%
   cols_label(
     Count_N = "Count flagged (N)",
-    Overall_Sensitivity = "Sensitivity",
-    Overall_Specificity = "Specificity",
+    Overall_Sensitivity = "Sensitivity (95% CI)",
+    Overall_Specificity = "Specificity (95% CI)",
     Extra_Tests = "Extra Tests",
     Extra_Cases = "Extra Cases",
-    starts_with("Sensitivity") ~ "Sensitivity",
-    starts_with("Specificity") ~ "Specificity"
+    starts_with("Sensitivity") ~ "Sensitivity (95% CI)",
+    starts_with("Specificity") ~ "Specificity (95% CI)"
   ) %>%
   fmt_integer(columns = c(Count_N, Extra_Tests, Extra_Cases), use_seps = TRUE) %>%
-  fmt_percent(columns = -c(threshold, Count_N, Extra_Tests, Extra_Cases), decimals = 1) %>%
+  cols_align(align = "right", columns = matches("Sensitivity|Specificity")) %>%
+  tab_source_note("Sensitivity and specificity in %, with Wilson score 95% confidence intervals in parentheses.") %>%
   tab_footnote(
     footnote = "Manufacturer default threshold.",
     locations = cells_stub(rows = threshold == 0.5)
@@ -727,9 +654,7 @@ gtsave(final_table2, here("output", "tables", "Table_2_sensitivity_specificity.h
 
 # Figure 2: Diagnostic Performance by Age and Sex
 
-Sensitivity and specificity curves across qXR thresholds, stratified by sex and age group. For each subgroup, the highest threshold still meeting 90% sensitivity is shown as a dashed vertical line and marked with a red diamond; the dotted horizontal line is the 90% sensitivity reference.
-
-Shaded ribbons show 95% confidence intervals for both sensitivity and specificity, calculated using the Wilson score method. For a given threshold *t*, sensitivity = TP / (TP + FN) and specificity = TN / (TN + FP), where TP, FN, TN, and FP are counts of true positives, false negatives, true negatives, and false positives respectively. The Wilson score interval adjusts for small samples and avoids the boundary problems of the Wald interval, making it preferable when proportions are near 0 or 1.
+Sensitivity and specificity curves across qXR thresholds, stratified by sex and age group. For each subgroup, the highest threshold still meeting 90% sensitivity is shown as a dashed vertical line and marked with a red diamond; the dotted horizontal line is the 90% sensitivity reference. Shaded ribbons are Wilson score 95% confidence intervals.
 
 ```{r}
 #| label: figure2
@@ -738,8 +663,7 @@ Shaded ribbons show 95% confidence intervals for both sensitivity and specificit
 
 thresholds_fine <- round(seq(0, 1, by = 0.01), 2)
 
-# Use the same wider age bins shown in Table 1 so the figure is consistent
-# with the demographics table.
+# Age bins as in Table 1
 fig2_age_data <- all_data %>%
   mutate(age_group_label = factor(case_when(
     age >= 15 & age <= 24 ~ "15–24",
@@ -768,7 +692,7 @@ markers_sex <- results_sex %>%
   slice_max(threshold, n = 1, with_ties = FALSE) %>%
   ungroup()
 
-# ── Panel A: by Sex ──
+# Panel A: by sex
 plot_sex_long <- results_sex %>%
   pivot_longer(c(sensitivity, specificity), names_to = "metric", values_to = "value") %>%
   mutate(
@@ -798,7 +722,7 @@ plot_sex <- ggplot(plot_sex_long, aes(x = threshold, y = value, colour = metric)
   labs(title = "A  By sex", x = "qXR threshold", y = "Performance") +
   my_theme
 
-# ── Panel B: by Age Group ──
+# Panel B: by age group
 plot_age_long <- results_age %>%
   pivot_longer(c(sensitivity, specificity), names_to = "metric", values_to = "value") %>%
   mutate(
@@ -822,9 +746,6 @@ plot_age <- ggplot(plot_age_long, aes(x = threshold, y = value, colour = metric)
     values = c(Sensitivity = "#2166ac", Specificity = "#4dac26")
   ) +
   scale_fill_manual(values = c(Sensitivity = "#2166ac", Specificity = "#4dac26"), guide = "none") +
-  # No 100% break: panel B's facets are a third the height of panel A's, so at
-  # the 7-in print width the "100%" and "90%" labels collide. The axis still runs
-  # to 1, and 90% is the operative reference, so drop the redundant top label.
   scale_y_continuous(labels = scales::percent_format(), limits = c(0, 1),
                      breaks = c(0, 0.5, 0.9)) +
   scale_x_continuous(breaks = seq(0, 1, 0.2)) +
@@ -835,10 +756,6 @@ fig2_combined <- (plot_sex + plot_age) +
   plot_layout(widths = c(1, 2.2), guides = "collect") &
   theme(legend.position = "bottom")
 
-# No in-image title/subtitle/caption: OUP requires captions in the manuscript,
-# not the image file. N, Wilson ribbons, dashed line, dotted line and the red
-# diamond are all described in the Figure 2 legend.
-
 fig2_combined
 save_figure("Figure_2_diagnostic_performance", fig2_combined, w = 7, h = 4.5)
 ```
@@ -847,8 +764,7 @@ save_figure("Figure_2_diagnostic_performance", fig2_combined, w = 7, h = 4.5)
 #| label: figure2-90pct-reference
 #| echo: false
 
-# Author-only reference: the labeled red-diamond threshold per facet of Figure 2.
-# Unnumbered, not exported to Word.
+# Thresholds marked in Figure 2, with sensitivity and specificity at 0.50
 thresh05_sex <- results_sex %>%
   filter(threshold == 0.50) %>%
   transmute(Subgroup = as.character(sex),
@@ -888,14 +804,14 @@ fig2_ref %>%
 
 # Table 3: Impact Analysis (Overall)
 
-Comparison of five screening strategies on testing efficiency. The key question: can differentiated thresholds (by age, sex, or both) improve case detection efficiency while maintaining >= 90% sensitivity?
+Tests used, cases found and missed, and number needed to test under five screening strategies.
 
 **Strategies:**
 
 1. Manufacturer default (T = 0.50)
 2. Universal threshold meeting 90% sensitivity
 3. Sex-stratified thresholds at 90% sensitivity
-4. Age-stratified thresholds (Young 15-44 vs Old 45+) at 90% sensitivity
+4. Age-stratified thresholds (15–44 years vs ≥45 years) at 90% sensitivity
 5. Combined age & sex-stratified thresholds at 90% sensitivity
 
 ```{r}
@@ -922,28 +838,25 @@ t_sex <- df_impact %>%
   group_by(sex) %>%
   reframe(t = get_clinical_threshold(pick(everything())))
 lbl_sex <- paste0("Sex-Stratified @ 90% Sens (",
-                   paste(t_sex$sex, sprintf("%.2f", t_sex$t), sep = "=", collapse = ", "), ")")
+                   paste(t_sex$sex, sprintf("%.2f", t_sex$t), sep = " = ", collapse = ", "), ")")
 stat_3 <- calc_impact_stats(df_impact %>% left_join(t_sex, by = "sex"), "t", lbl_sex, total_pos)
 
 # Row 4: Age-Stratified
 t_age <- df_impact %>%
   group_by(age_group) %>%
   reframe(t = get_clinical_threshold(pick(everything())))
+t_age <- t_age %>% arrange(match(age_group, names(AGE_GROUP_LABELS)))
 lbl_age <- paste0("Age-Stratified @ 90% Sens (",
-                   paste(t_age$age_group, sprintf("%.2f", t_age$t), sep = "=", collapse = ", "), ")")
+                   paste(AGE_GROUP_LABELS[t_age$age_group], sprintf("%.2f", t_age$t), sep = " = ", collapse = ", "), ")")
 stat_4 <- calc_impact_stats(df_impact %>% left_join(t_age, by = "age_group"), "t", lbl_age, total_pos)
 
 # Row 5: Age & Sex-Stratified
 t_full <- df_impact %>%
   group_by(strat_group) %>%
   reframe(t = get_clinical_threshold(pick(everything())))
-t_full_lbl <- t_full %>% mutate(label_name = case_when(
-  strat_group == "Young_Female" ~ "YF", strat_group == "Young_Male" ~ "YM",
-  strat_group == "Old_Female" ~ "OF", strat_group == "Old_Male" ~ "OM",
-  TRUE ~ strat_group
-))
+t_full_lbl <- t_full %>% arrange(match(strat_group, names(STRAT_GROUP_LABELS)))
 lbl_full <- paste0("Age and Sex-Stratified @ 90% Sens (",
-                    paste(t_full_lbl$label_name, sprintf("%.2f", t_full_lbl$t), sep = "=", collapse = ", "), ")")
+                    paste(STRAT_GROUP_LABELS[t_full_lbl$strat_group], sprintf("%.2f", t_full_lbl$t), sep = " = ", collapse = ", "), ")")
 stat_5 <- calc_impact_stats(df_impact %>% left_join(t_full, by = "strat_group"), "t", lbl_full, total_pos)
 
 df_impact_computed <- bind_rows(stat_1, stat_2, stat_3, stat_4, stat_5)
@@ -951,7 +864,7 @@ df_impact_computed <- bind_rows(stat_1, stat_2, stat_3, stat_4, stat_5)
 final_table3 <- df_impact_computed %>%
   gt() %>%
   tab_header(
-    title = md("**Table 3: Impact analysis — comparing potential screening strategies**"),
+    title = md("**Table 3: Impact analysis comparing screening strategies**"),
     subtitle = paste0("Total positive TB cases = ", total_pos)
   ) %>%
   cols_label(
@@ -963,10 +876,6 @@ final_table3 <- df_impact_computed %>%
   ) %>%
   fmt_number(columns = c(Tests_Used, Cases_Found, Cases_Missed), decimals = 0, use_seps = TRUE) %>%
   fmt_number(columns = Tests_Per_Case, decimals = 1) %>%
-  tab_footnote(
-    footnote = "YF = Young Female, YM = Young Male, OF = Old Female, OM = Old Male. 'Young' = 15-44; 'Old' = 45+.",
-    locations = cells_column_labels(columns = Strategy)
-  ) %>%
   tab_footnote(
     footnote = "NNT = Number Needed to Test to find one positive case.",
     locations = cells_column_labels(columns = Tests_Per_Case)
@@ -981,12 +890,12 @@ final_table3
 gtsave(final_table3, here("output", "tables", "Table_3_impact_analysis.html"))
 ```
 
-# Supp Table S2: Full Impact Analysis by Country {#appendix-tab-impact}
+# Supp Table S3: Impact Analysis by Country {#appendix-tab-impact}
 
 Detailed numeric results by country.
 
 ```{r}
-#| label: supp-table-s2
+#| label: supp-table-s3
 
 base_impact <- all_data %>% mutate(Location = ORG_TO_COUNTRY[org])
 
@@ -1001,12 +910,12 @@ final_data <- bind_rows(stats_overall, stats_countries) %>%
     pct_found = Cases_Found / (Cases_Found + Cases_Missed) * 100
   )
 
-supp_table_s2 <- final_data %>%
+supp_table_s3 <- final_data %>%
   select(Location, Strategy, Tests_Used, Cases_Found, Cases_Missed, Tests_Per_Case) %>%
   group_by(Location) %>%
   gt() %>%
   tab_header(
-    title    = md("**Supp Table S2: Impact Analysis by Country**"),
+    title    = md("**Supp Table S3: Impact Analysis by Country**"),
     subtitle = "Five screening strategies × overall and 4 countries"
   ) %>%
   cols_label(
@@ -1026,22 +935,18 @@ supp_table_s2 <- final_data %>%
     footnote  = "NNT = Number Needed to Test per case found.",
     locations = cells_column_labels(columns = Tests_Per_Case)
   ) %>%
-  tab_footnote(
-    footnote  = "YF = Young Female, YM = Young Male, OF = Old Female, OM = Old Male. Young = <45 years.",
-    locations = cells_column_labels(columns = Strategy)
-  ) %>%
   tab_options(table.font.size = 12)
 
-supp_table_s2
-gtsave(supp_table_s2, here("output", "tables", "Supp_Table_S2_impact_by_country.html"))
+supp_table_s3
+gtsave(supp_table_s3, here("output", "tables", "Supp_Table_S3_impact_by_country.html"))
 ```
 
-# Supp Table S3: TB Yield by Country, Age Group, and Sex {#appendix-tab-yield}
+# Additional Table 1: TB Yield by Country, Age Group, and Sex {#appendix-tab-yield}
 
 Raw TB yield (TB+ / N × 100%) stratified by country, age group, and sex.
 
 ```{r}
-#| label: supp-table-s3
+#| label: add-table-1
 
 age_sex_yield <- all_data %>%
   mutate(
@@ -1117,13 +1022,13 @@ existing_n     <- n_cols[n_cols %in% names(age_sex_wide)]
 existing_tbpos <- tbpos_cols[tbpos_cols %in% names(age_sex_wide)]
 existing_yield <- yield_cols[yield_cols %in% names(age_sex_wide)]
 
-supp_table_s3 <- age_sex_wide %>%
+add_table_1 <- age_sex_wide %>%
   select(age_group_label, all_of(c(existing_n, existing_tbpos, existing_yield))) %>%
   gt(rowname_col = "age_group_label") %>%
   tab_stubhead(label = "Age Group") %>%
   tab_header(
-    title    = md("**Supp Table S3: TB Yield by Country, Age Group, and Sex**"),
-    subtitle = "N = total screened; TB+ = GeneXpert-confirmed TB cases; Yield = TB+ / N × 100%"
+    title    = md("**Additional Table 1: TB Yield by Country, Age Group, and Sex**"),
+    subtitle = "N = total screened; TB+ = Xpert-positive; Yield = TB+ / N × 100%"
   ) %>%
   tab_spanner(label = "Overall",     columns = starts_with("Overall_")) %>%
   tab_spanner(label = "Bangladesh",  columns = starts_with("Bangladesh_")) %>%
@@ -1152,14 +1057,14 @@ supp_table_s3 <- age_sex_wide %>%
   ) %>%
   tab_options(table.font.size = 12)
 
-supp_table_s3
-gtsave(supp_table_s3, here("output", "tables", "Supp_Table_S3_yield_by_age_sex_country.html"))
+add_table_1
+gtsave(add_table_1, here("output", "tables", "Additional_Table_1_yield_by_age_sex_country.html"))
 ```
 
-## Supp Table S4: TB Yield by Country and Sex
+## Additional Table 2: TB Yield by Country and Sex
 
 ```{r}
-#| label: supp-table-s4
+#| label: add-table-2
 
 sex_yield_country <- all_data %>%
   mutate(country = factor(ORG_TO_COUNTRY[org], levels = c("Bangladesh", "Nigeria", "Viet Nam", "Zambia"))) %>%
@@ -1183,12 +1088,12 @@ sex_wide <- sex_yield_all %>%
     names_glue  = "{sex}_{.value}"
   )
 
-supp_table_s4 <- sex_wide %>%
+add_table_2 <- sex_wide %>%
   gt(rowname_col = "country") %>%
   tab_stubhead(label = "Country") %>%
   tab_header(
-    title    = md("**Supp Table S4: TB Yield by Country and Sex**"),
-    subtitle = "N = total screened; TB+ = GeneXpert-confirmed TB cases; Yield = TB+ / N × 100%"
+    title    = md("**Additional Table 2: TB Yield by Country and Sex**"),
+    subtitle = "N = total screened; TB+ = Xpert-positive; Yield = TB+ / N × 100%"
   ) %>%
   tab_spanner(label = "Male",   columns = starts_with("Male_")) %>%
   tab_spanner(label = "Female", columns = starts_with("Female_")) %>%
@@ -1210,14 +1115,14 @@ supp_table_s4 <- sex_wide %>%
   ) %>%
   tab_options(table.font.size = 12)
 
-supp_table_s4
-gtsave(supp_table_s4, here("output", "tables", "Supp_Table_S4_yield_by_sex_country.html"))
+add_table_2
+gtsave(add_table_2, here("output", "tables", "Additional_Table_2_yield_by_sex_country.html"))
 ```
 
-## Supp Table S5: TB Yield by Country and Age Group
+## Additional Table 3: TB Yield by Country and Age Group
 
 ```{r}
-#| label: supp-table-s5
+#| label: add-table-3
 
 age_yield_country <- all_data %>%
   mutate(
@@ -1264,13 +1169,13 @@ country_col_order <- c("Overall", "Bangladesh", "Nigeria", "Viet Nam", "Zambia")
 age_col_keys <- unlist(lapply(country_col_order, function(ct) paste0(ct, c("_N", "_TB_pos", "_Yield"))))
 age_col_keys <- age_col_keys[age_col_keys %in% names(age_wide)]
 
-supp_table_s5 <- age_wide %>%
+add_table_3 <- age_wide %>%
   select(age_group_label, all_of(age_col_keys)) %>%
   gt(rowname_col = "age_group_label") %>%
   tab_stubhead(label = "Age Group") %>%
   tab_header(
-    title    = md("**Supp Table S5: TB Yield by Country and Age Group**"),
-    subtitle = "N = total screened; TB+ = GeneXpert-confirmed TB cases; Yield = TB+ / N × 100%"
+    title    = md("**Additional Table 3: TB Yield by Country and Age Group**"),
+    subtitle = "N = total screened; TB+ = Xpert-positive; Yield = TB+ / N × 100%"
   ) %>%
   tab_spanner(label = "Overall",    columns = starts_with("Overall_")) %>%
   tab_spanner(label = "Bangladesh", columns = starts_with("Bangladesh_")) %>%
@@ -1292,20 +1197,20 @@ supp_table_s5 <- age_wide %>%
   ) %>%
   tab_options(table.font.size = 12)
 
-supp_table_s5
-gtsave(supp_table_s5, here("output", "tables", "Supp_Table_S5_yield_by_age_country.html"))
+add_table_3
+gtsave(add_table_3, here("output", "tables", "Additional_Table_3_yield_by_age_country.html"))
 ```
 
-# Supp Figure S1: TB Yield by Age Group, Sex, and Country
+# Additional Figure 1: TB Yield by Age Group, Sex, and Country
 
 TB yield (%) across age groups for male and female participants, faceted by country. Bars show yield. Numbers above bars indicate TB+ counts.
 
 ```{r}
-#| label: supp-figure-s1-yield
+#| label: add-figure-1-yield
 #| fig-width: 14
 #| fig-height: 10
 
-supp_fig_s1_data <- all_data %>%
+add_fig_1_data <- all_data %>%
   mutate(
     country = factor(ORG_TO_COUNTRY[org], levels = c("Bangladesh", "Nigeria", "Viet Nam", "Zambia")),
     age_group_label = factor(case_when(
@@ -1327,7 +1232,7 @@ supp_fig_s1_data <- all_data %>%
 
 sex_colors <- c(Male = "#2166ac", Female = "#d6604d")
 
-supp_fig_s1 <- ggplot(supp_fig_s1_data,
+add_fig_1 <- ggplot(add_fig_1_data,
                    aes(x = age_group_label, y = Yield, fill = sex, colour = sex)) +
   geom_col(position = position_dodge(width = 0.75), width = 0.65, alpha = 0.85) +
   geom_text(
@@ -1341,11 +1246,11 @@ supp_fig_s1 <- ggplot(supp_fig_s1_data,
   scale_y_continuous(labels = function(x) paste0(x, "%"),
                      limits = c(0, 30), expand = expansion(mult = c(0, 0.08))) +
   labs(
-    title    = "Supp Figure S1: TB Yield by Age Group, Sex, and Country",
+    title    = "Additional Figure 1: TB Yield by Age Group, Sex, and Country",
     subtitle = "Bars show TB yield (%); numbers = TB+ count",
     x        = "Age group (years)",
     y        = "TB Yield (%)",
-    caption  = "TB yield = GeneXpert-confirmed TB positives / total screened × 100%."
+    caption  = "TB yield = Xpert-positive / total screened × 100%."
   ) +
   my_theme +
   theme(
@@ -1353,17 +1258,17 @@ supp_fig_s1 <- ggplot(supp_fig_s1_data,
     panel.grid.major.x = element_blank()
   )
 
-supp_fig_s1
-save_figure("Supp_Figure_S1_yield_by_age_sex_country", supp_fig_s1, w = 14, h = 10)
+add_fig_1
+save_figure("Additional_Figure_1_yield_by_age_sex_country", add_fig_1, w = 14, h = 10)
 ```
 
-# Supp Table S6: Sensitivity Analysis — Age Cutoff
+# Supp Table S4: Sensitivity Analysis of the Age Cut-off
 
-The 45-year cutoff for the "young" / "old" stratification is based on this data and arbitrary. A sensitivity analysis varying the cutoff from 35 to 60 years in 5-year increments (table below) shows whether the direction and approximate magnitude of the age-differentiated threshold gap are preserved across alternative cutoffs.
+The 45-year cut-off for the age stratification (15–44 vs ≥45 years) was chosen pragmatically and was not prespecified. A sensitivity analysis varying the cut-off from 35 to 60 years in 5-year increments (table below) shows whether the age-differentiated thresholds, testing volume and case detection are preserved across alternative cut-offs.
 
 ```{r}
-#| label: supp-table-s6
-#| tbl-cap: "Supp Table S6: Sensitivity analysis — age-stratified thresholds at 90% sensitivity across six candidate young/old cutoffs."
+#| label: supp-table-s4
+#| tbl-cap: "Supp Table S4: Sensitivity analysis of the age cut-off for age-stratified thresholds at 90% sensitivity."
 
 age_cutoff_analysis <- function(cutoff) {
   d <- all_data %>%
@@ -1392,141 +1297,79 @@ age_cutoff_analysis <- function(cutoff) {
     t_old        = t_old,
     threshold_gap = t_old - t_young,
     combined_sens = TP / max(TP + FN, 1),
-    combined_spec = TN / max(TN + FP, 1)
+    combined_spec = TN / max(TN + FP, 1),
+    tests_used    = TP + FP,
+    cases_found   = TP,
+    nnt           = (TP + FP) / max(TP, 1)
   )
 }
 
 cutoffs_to_test <- c(35, 40, 45, 50, 55, 60)
 age_cutoff_results <- purrr::map_dfr(cutoffs_to_test, age_cutoff_analysis)
 
-supp_table_s6 <- age_cutoff_results %>%
+supp_table_s4 <- age_cutoff_results %>%
   gt() %>%
   tab_header(
-    title    = md("**Supp Table S6: Age Cutoff Sensitivity Analysis**"),
-    subtitle = "Age-stratified thresholds at 90% sensitivity; primary analysis uses cutoff = 45"
+    title    = md("**Supp Table S4: Age Cut-off Sensitivity Analysis**"),
+    subtitle = "Age-stratified thresholds at 90% sensitivity; primary analysis uses cut-off = 45"
   ) %>%
+  tab_spanner(label = "N", columns = c(n_young, n_old)) %>%
+  tab_spanner(label = "Threshold", columns = c(t_young, t_old)) %>%
   cols_label(
-    cutoff        = "Cutoff (years)",
-    n_young       = "N Young",
-    n_old         = "N Old",
-    t_young       = "Young threshold",
-    t_old         = "Old threshold",
-    threshold_gap = "Gap (Old − Young)",
+    cutoff        = "Cut-off (years)",
+    n_young       = "15 to <cut-off",
+    n_old         = "≥cut-off",
+    t_young       = "15 to <cut-off",
+    t_old         = "≥cut-off",
+    threshold_gap = "Gap (older − younger)",
     combined_sens = "Combined Sensitivity",
-    combined_spec = "Combined Specificity"
+    combined_spec = "Combined Specificity",
+    tests_used    = "Tests Used",
+    cases_found   = "Cases Found",
+    nnt           = "NNT"
   ) %>%
-  fmt_integer(columns = c(n_young, n_old)) %>%
+  fmt_integer(columns = c(n_young, n_old, tests_used, cases_found)) %>%
   fmt_number(columns = c(t_young, t_old, threshold_gap), decimals = 2) %>%
+  fmt_number(columns = nnt, decimals = 1) %>%
   fmt_percent(columns = c(combined_sens, combined_spec), decimals = 1) %>%
   tab_style(
     style = list(cell_fill(color = "#e8f5e9"), cell_text(weight = "bold")),
     locations = cells_body(rows = cutoff == YOUNG_OLD_CUTOFF)
   ) %>%
   tab_footnote(
-    footnote = "Primary analysis cutoff (highlighted in green).",
+    footnote = "Primary analysis cut-off (highlighted in green).",
     locations = cells_body(columns = cutoff, rows = cutoff == YOUNG_OLD_CUTOFF)
   ) %>%
   tab_footnote(
-    footnote = "Gap = Old threshold minus Young threshold; positive values mean the threshold meeting 90% sensitivity is higher for older adults.",
+    footnote = "Gap = threshold for the older group (≥cut-off) minus threshold for the younger group (15 years to <cut-off); positive values mean the threshold meeting 90% sensitivity is higher for older adults.",
     locations = cells_column_labels(columns = threshold_gap)
-  )
+  ) %>%
+  tab_footnote(
+    footnote = "NNT = Number Needed to Test per case found.",
+    locations = cells_column_labels(columns = nnt)
+  ) %>%
+  tab_source_note(sprintf(
+    "For comparison, the universal threshold meeting 90%% sensitivity (%.2f) used %s tests and found %d cases (NNT %.1f).",
+    t_univ, format(stat_2$Tests_Used, big.mark = ","), stat_2$Cases_Found, stat_2$Tests_Per_Case
+  ))
 
-supp_table_s6
+supp_table_s4
 
 # Save
 readr::write_csv(age_cutoff_results,
-                 here("output", "tables", "Supp_Table_S6_age_cutoff_sensitivity.csv"))
-gtsave(supp_table_s6,
-       here("output", "tables", "Supp_Table_S6_age_cutoff_sensitivity.html"))
+                 here("output", "tables", "Supp_Table_S4_age_cutoff_sensitivity.csv"))
+gtsave(supp_table_s4,
+       here("output", "tables", "Supp_Table_S4_age_cutoff_sensitivity.html"))
+gtsave(supp_table_s4,
+       here("output", "tables", "Supp_Table_S4_age_cutoff_sensitivity.docx"))
 ```
 
-# Supp Table S7: Post-hoc Cell Comparison for Table 1 {#appendix-tab-residuals}
+# Additional Figure 2: Male/Female Threshold Heatmap
 
-Cell-level post-hoc breakdown of the between-site chi-square tests in Table 1. Each cell shows the standardised Pearson residual (how far that site's count departs from the pooled distribution, in SD units) with its percentage contribution to the variable's chi-square statistic in parentheses. Positive residuals (red) mean the level is over-represented at that site; negative (blue) means under-represented.
-
-```{r}
-#| label: supp-table-s7
-#| tbl-cap: "Supp Table S7: Standardised residuals and chi-square contributions by site, for each characteristic in Table 1."
-
-T1_VAR_LABELS <- c(age_group = "Age group", sex = "Sex",
-                   qxr_group = "AI-CAD score", xpert = "GeneXpert")
-
-resid_long <- imap_dfr(t1_resid, function(z, v) {
-  as_tibble(as.table(z), .name_repair = "minimal") %>%
-    setNames(c("org", "level", "z")) %>%
-    left_join(
-      as_tibble(as.table(t1_contrib[[v]]), .name_repair = "minimal") %>%
-        setNames(c("org", "level", "contrib")),
-      by = c("org", "level")
-    ) %>%
-    mutate(var_label = T1_VAR_LABELS[[v]])
-}) %>%
-  mutate(
-    country = ORG_TO_COUNTRY[as.character(org)],
-    col     = paste(var_label, level, sep = " | "),
-    cell    = sprintf("%.1f (%.0f%%)", z, contrib)
-  )
-
-# Colour by residual, display the formatted string: build one frame of each and
-# hide the numeric copy, so the fill follows z rather than the text.
-resid_wide <- resid_long %>%
-  select(country, col, cell) %>%
-  pivot_wider(names_from = col, values_from = cell)
-z_wide <- resid_long %>%
-  select(country, col, z) %>%
-  pivot_wider(names_from = col, values_from = z, names_prefix = "z_")
-
-s7_cols  <- setdiff(names(resid_wide), "country")
-z_limit  <- ceiling(max(abs(resid_long$z)))
-
-supp_table_s7 <- resid_wide %>%
-  left_join(z_wide, by = "country") %>%
-  mutate(country = factor(country, levels = ORG_TO_COUNTRY)) %>%
-  arrange(country) %>%
-  gt(rowname_col = "country") %>%
-  data_color(
-    columns = all_of(paste0("z_", s7_cols)),
-    target_columns = all_of(s7_cols),
-    fn = scales::col_numeric(palette = c("#2166ac", "#f7f7f7", "#b2182b"),
-                             domain = c(-z_limit, z_limit))
-  ) %>%
-  cols_hide(columns = all_of(paste0("z_", s7_cols))) %>%
-  cols_label(.list = setNames(as.list(sub("^.* \\| ", "", s7_cols)), s7_cols)) %>%
-  cols_align(align = "center", columns = all_of(s7_cols)) %>%
-  tab_spanner(label = "Age group",    columns = starts_with("Age group |")) %>%
-  tab_spanner(label = "Sex",          columns = starts_with("Sex |")) %>%
-  tab_spanner(label = "AI-CAD score", columns = starts_with("AI-CAD score |")) %>%
-  tab_spanner(label = "GeneXpert",    columns = starts_with("GeneXpert |")) %>%
-  tab_header(
-    title    = md("**Supp Table S7: Post-hoc Cell Comparison for Table 1**"),
-    subtitle = "Standardised Pearson residual (% contribution to the variable's chi-square)"
-  ) %>%
-  tab_footnote(
-    footnote = sprintf("Cells contributing at least %d%% of their variable's chi-square are marked † in Table 1.", CONTRIB_FLAG),
-    locations = cells_title(groups = "subtitle")
-  ) %>%
-  tab_source_note(sprintf(
-    "%d of the %d cells have |standardised residual| > %.2f, the Bonferroni-adjusted two-sided 0.05 threshold across all cells; residual significance therefore separates the sites poorly at this sample size, and the chi-square contribution is the more informative post-hoc measure.",
-    sum(map_int(t1_resid, ~ sum(abs(.x) > T1_Z_CRIT))), T1_N_CELLS, T1_Z_CRIT
-  )) %>%
-  tab_options(table.font.size = 12) %>%
-  opt_footnote_marks(marks = "letters")
-
-supp_table_s7
-
-# Save
-readr::write_csv(resid_long %>% select(country, var_label, level, z, contrib),
-                 here("output", "tables", "Supp_Table_S7_posthoc_residuals.csv"))
-gtsave(supp_table_s7,
-       here("output", "tables", "Supp_Table_S7_posthoc_residuals.html"))
-```
-
-# Figure 3: Male/Female Threshold Heatmap
-
-This heatmap shows the combined sensitivity when applying different threshold combinations for males and females. It reveals whether sex-differentiated thresholds can achieve better overall sensitivity than a single universal threshold.
+Combined sensitivity for pairs of male and female thresholds.
 
 ```{r}
-#| label: figure3-heatmap
+#| label: add-figure-2-heatmap
 #| fig-width: 10
 #| fig-height: 8
 
@@ -1593,20 +1436,20 @@ p_heatmap <- ggplot(heatmap_results, aes(x = male_t, y = female_t, fill = combin
 p_heatmap
 
 
-ggsave(here("output", "figures", "Figure_3_threshold_heatmap.png"),
+ggsave(here("output", "figures", "Additional_Figure_2_threshold_heatmap.png"),
        plot = p_heatmap, width = 10, height = 8, dpi = 600)
-ggsave(here("output", "figures", "Figure_3_threshold_heatmap.pdf"),
+ggsave(here("output", "figures", "Additional_Figure_2_threshold_heatmap.pdf"),
        plot = p_heatmap, width = 10, height = 8, device = PDF_DEVICE)
 ```
 
-Each tile shows the combined sensitivity achieved when male patients are classified at the x-axis threshold and female patients at the y-axis threshold. The white solid contour traces the 90%-sensitivity frontier — any (male, female) threshold pair on or below this line meets the WHO TPP sensitivity target. White dashed contours show where combined specificity equals 70%, 80%, and 90% (labelled on each line); moving along the 90%-sensitivity frontier toward higher specificity contours identifies threshold pairs that optimally balance sensitivity and specificity. The white × marks the manufacturer default (0.50, 0.50). The fill scale spans the full observed range of combined sensitivity across the grid; it begins near 65% because the qXR score separates TB+ from TB− cases cleanly, so even the strictest threshold pair (0.9, 0.9) still captures most TB+ cases.
+Each tile shows the combined sensitivity when males are classified at the x-axis threshold and females at the y-axis threshold. The solid white contour marks 90% sensitivity; the dashed contours mark combined specificity of 70%, 80% and 90%. The white × marks the manufacturer default (0.50, 0.50).
 
-# Figure 3b: Male/Female Threshold Heatmap by Country
+# Additional Figure 3: Male/Female Threshold Heatmap by Country
 
-Country-stratified version of Figure 3.
+Country-stratified version of Additional Figure 2.
 
 ```{r}
-#| label: figure3b-heatmap-country
+#| label: add-figure-3-heatmap-country
 #| fig-width: 12
 #| fig-height: 10
 
@@ -1664,10 +1507,10 @@ p_heatmap_country <- ggplot(heatmap_results_country,
   scale_x_continuous(breaks = seq(0.1, 0.9, 0.1)) +
   scale_y_continuous(breaks = seq(0.1, 0.9, 0.1)) +
   labs(
-    title    = "Combined Sensitivity by Male/Female Threshold Pairs — by Country",
+    title    = "Combined Sensitivity by Male/Female Threshold Pairs, by Country",
     subtitle = "White solid contour = 90% sensitivity  \u00b7  White dashed contours = specificity levels (0.70, 0.80, 0.90)  \u00b7  \u00d7 = manufacturer default (0.50)",
     x = "Male threshold", y = "Female threshold",
-    caption  = "Fill scale shared across countries; denominators vary — the 90% contour is less smooth in low-positive subgroups (notably Viet Nam \u00d7 female, Npos = 15)."
+    caption  = "Fill scale shared across countries."
   ) +
   coord_equal() +
   my_theme +
@@ -1677,22 +1520,22 @@ p_heatmap_country <- ggplot(heatmap_results_country,
 
 p_heatmap_country
 
-ggsave(here("output", "figures", "Figure_3b_threshold_heatmap_by_country.png"),
+ggsave(here("output", "figures", "Additional_Figure_3_threshold_heatmap_by_country.png"),
        plot = p_heatmap_country, width = 12, height = 10, dpi = 600)
-ggsave(here("output", "figures", "Figure_3b_threshold_heatmap_by_country.pdf"),
+ggsave(here("output", "figures", "Additional_Figure_3_threshold_heatmap_by_country.pdf"),
        plot = p_heatmap_country, width = 12, height = 10, device = PDF_DEVICE)
 ```
 
-# Supp Figure S2: ROC Curves — Overall and by Country {#appendix-fig-roc}
+# Additional Figure 4: ROC Curves, Overall and by Country {#appendix-fig-roc}
 
 Receiver Operating Characteristic (ROC) curves showing the trade-off between sensitivity (true-positive rate) and 1 − specificity (false-positive rate) across all qXR score thresholds. The overall pooled curve is shown in black; country-specific curves are coloured. The inset table reports the Area Under the Curve (AUC) with 95% bootstrap confidence intervals for the overall sample and each country.
 
 ```{r}
-#| label: supp-figure-s2-roc
+#| label: add-figure-4-roc
 #| fig-width: 10
 #| fig-height: 8
 
-# ── Compute ROC objects ──────────────────────────────────────────────────────
+# ROC objects
 roc_overall <- pROC::roc(
   response  = as.integer(all_data$ref_std == "Positive"),
   predictor = all_data$cad_score,
@@ -1710,7 +1553,7 @@ roc_list <- map(countries_roc, function(ctry) {
   )
 }) %>% set_names(countries_roc)
 
-# ── AUC table with 95% bootstrap CIs (2000 resamples) ───────────────────────
+# AUC with bootstrap 95% CIs
 set.seed(1218)
 auc_overall_ci <- pROC::ci.auc(roc_overall, method = "bootstrap", boot.n = 2000)
 
@@ -1744,7 +1587,7 @@ auc_df <- bind_rows(
     )[Group]
   )
 
-# ── Build tidy data frame of ROC curve coordinates ───────────────────────────
+# ROC curve coordinates
 roc_coords_overall <- tibble(
   fpr       = 1 - roc_overall$specificities,
   tpr       = roc_overall$sensitivities,
@@ -1776,7 +1619,7 @@ group_colors <- c(
 
 group_sizes <- c(Overall = 1.5, Bangladesh = 0.9, Nigeria = 0.9, `Viet Nam` = 0.9, Zambia = 0.9)
 
-# ── Main ROC plot ─────────────────────────────────────────────────────────────
+# ROC plot
 p_roc <- ggplot(roc_coords, aes(x = fpr, y = tpr,
                                  colour = Group, linewidth = Group)) +
   geom_abline(slope = 1, intercept = 0,
@@ -1789,7 +1632,7 @@ p_roc <- ggplot(roc_coords, aes(x = fpr, y = tpr,
   scale_y_continuous(labels = scales::percent_format(), limits = c(0, 1),
                      breaks = seq(0, 1, 0.2)) +
   labs(
-    title    = "Supp Figure S2: ROC Curves — Overall and by Country",
+    title    = "Additional Figure 4: ROC Curves, Overall and by Country",
     subtitle = "Sensitivity vs. 1 \u2212 Specificity across all qXR thresholds",
     x        = "1 \u2212 Specificity (False-Positive Rate)",
     y        = "Sensitivity (True-Positive Rate)",
@@ -1802,7 +1645,7 @@ p_roc <- ggplot(roc_coords, aes(x = fpr, y = tpr,
     panel.grid.minor = element_blank()
   )
 
-# ── AUC inset table (gt → grob) ───────────────────────────────────────────────
+# AUC inset table
 auc_inset_gt <- auc_df %>%
   select(Group, AUC, label, colour_hex) %>%
   gt() %>%
@@ -1832,16 +1675,16 @@ auc_inset_gt <- auc_df %>%
 
 auc_inset_grob <- auc_inset_gt %>% opt_table_font(font = "Arial") %>% as_gtable()
 
-# ── Combine: main plot + inset ────────────────────────────────────────────────
-supp_fig_s2 <- p_roc +
+# Plot with inset
+add_fig_4 <- p_roc +
   annotation_custom(
     grob   = auc_inset_grob,
     xmin   = 0.58, xmax = 1.02,
     ymin   = 0.02, ymax = 0.20
   )
 
-supp_fig_s2
-save_figure("Supp_Figure_S2_ROC_curves", supp_fig_s2, w = 10, h = 8)
+add_fig_4
+save_figure("Additional_Figure_4_ROC_curves", add_fig_4, w = 10, h = 8)
 ```
 
 # Export: All Tables as Single Word Document
@@ -1849,8 +1692,7 @@ save_figure("Supp_Figure_S2_ROC_curves", supp_fig_s2, w = 10, h = 8)
 ```{r}
 #| label: export-tables-docx
 
-# Save each table to a temp docx, then stitch with officer::body_add_docx().
-# Table_1 is gtsummary (uses as_flex_table + flextable); gt tables use gtsave().
+# Write each table to a temporary docx and combine
 
 tmp_dir <- tempdir()
 
@@ -1871,13 +1713,12 @@ tmp_files <- c(
   tmp_t1,
   gt_save_tmp(final_table2,  "t2"),
   gt_save_tmp(final_table3,  "t3"),
-  gt_save_tmp(supp_table_s1, "s1"),
   gt_save_tmp(supp_table_s2, "s2"),
   gt_save_tmp(supp_table_s3, "s3"),
   gt_save_tmp(supp_table_s4, "s4"),
-  gt_save_tmp(supp_table_s5, "s5"),
-  gt_save_tmp(supp_table_s6, "s6"),
-  gt_save_tmp(supp_table_s7, "s7")
+  gt_save_tmp(add_table_1, "a1"),
+  gt_save_tmp(add_table_2, "a2"),
+  gt_save_tmp(add_table_3, "a3")
 )
 
 combined <- read_docx(tmp_files[[1]])
