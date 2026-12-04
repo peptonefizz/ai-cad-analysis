@@ -1,25 +1,27 @@
 # AI-CAD Analysis: Differentiated Thresholds for TB Screening
 
-Reproducible analysis for the manuscript *"Differentiated AI Threshold Scores for TB Screening"*.
+Analysis code for the manuscript *"Differentiated AI score thresholds for TB screening using chest X-rays in Bangladesh, Nigeria, Viet Nam, and Zambia"*.
 
-All outputs below can be reproduced end-to-end from the shipped RDS.
+All tables and figures can be reproduced from the dataset in `data/clean/`.
 
 ## Repository contents
 
 | File | Description |
 |------|-------------|
-| `02-ai-cad-analysis.qmd` | Main analysis — all manuscript tables and figures |
-| `data/clean/all_data_clean.rds` | Cleaned, analysis-ready dataset |
+| `02-ai-cad-analysis.qmd` | Main analysis: Tables 1–3, Figures 1–2, Supplementary Tables S2–S4 |
+| `03-validation.qmd` | Bootstrap and leave-one-country-out analyses: Table 3 with 95% CIs, Supplementary Tables S5–S6 |
+| `data/clean/all_data_clean.rds` | Analysis dataset |
 
 ## How to reproduce
 
 1. Install R (≥ 4.2) and [Quarto](https://quarto.org).
-2. Open `ai-cad-analysis.Rproj` in RStudio (or set your working directory to the repo root).
-3. Render the analysis:
+2. Open `ai-cad-analysis.Rproj` in RStudio (or set your working directory to the repo root). `renv::restore()` installs the package versions in `renv.lock`.
+3. Render the analyses:
    ```r
    quarto::quarto_render("02-ai-cad-analysis.qmd")
+   quarto::quarto_render("03-validation.qmd")
    ```
-   Output: `_output/02-ai-cad-analysis.html`
+   Reports are written to `_output/`, tables and figures to `output/`.
 
 ## Outputs
 
@@ -27,30 +29,42 @@ All outputs below can be reproduced end-to-end from the shipped RDS.
 
 | Output | Description |
 |--------|-------------|
-| `Figure_1_score_distribution_yield` | qXR score distribution and TB yield by score bin — overall and by country |
-| `Figure_2_diagnostic_performance` | Sensitivity and specificity across all thresholds by age group and sex |
-
+| `Figure_1_score_distribution_yield` | qXR score distribution and TB yield by score band, overall and by country |
+| `Figure_2_diagnostic_performance` | Sensitivity and specificity across thresholds by sex and age group |
 
 ### Main tables
 
 | Output | Description |
 |--------|-------------|
 | `Table_1` | Participant characteristics |
-| `Table_2_sensitivity_specificity` | Sensitivity and specificity at key thresholds, overall and by country |
-| `Table_3_impact_analysis` | Impact analysis — testing efficiency under five screening strategies |
+| `Table_2_sensitivity_specificity` | Sensitivity and specificity at thresholds 0.1 to 0.9, overall and by country |
+| `Table_3_impact_analysis_CI` | Impact analysis of five screening strategies, with bootstrap 95% CIs (`03`) |
 
+### Supplementary tables
+
+| Output | Description |
+|--------|-------------|
+| `Supp_Table_S2_bins_distribution` | Participants and TB yield by qXR score range |
+| `Supp_Table_S3_impact_by_country` | Impact analysis by country |
+| `Supp_Table_S4_age_cutoff_sensitivity` | Age-stratified thresholds at alternative age cut-offs |
+| `Supp_Table_S5_threshold_bootstrap_CI` | Selected thresholds with bootstrap 95% CIs (`03`) |
+| `Supp_Table_S6_leave_one_country_out` | Leave-one-country-out evaluation (`03`) |
+
+`02-ai-cad-analysis.qmd` also produces additional tables and figures that are not in the manuscript (TB yield by country, age group and sex; male/female threshold heatmaps; ROC curves).
 
 ## Variable dictionary (`all_data_clean.rds`)
 
 | Variable | Type | Description |
 |----------|------|-------------|
+| `country` | character | Country |
 | `org` | character | Organisation code (`icddrb`, `JHF`, `FIT`, `cidrz`) |
-| `age` | numeric | Patient age in years |
+| `country_label` | character | Country name (`Bangladesh`, `Nigeria`, `Viet Nam`, `Zambia`) |
+| `age` | numeric | Age in years |
 | `sex` | factor | `Male` / `Female` |
-| `cad_score` | numeric | qXR v3 AI-CAD score (0–1) |
+| `qxr`, `cad_score` | numeric | qXR abnormality score (0–1) |
+| `xpert` | factor | Xpert result (`Positive` / `Negative`; Trace counted as positive) |
 | `ref_std` | character | Reference standard (`"Positive"` / `"Negative"`) |
 | `xpert_binary` | numeric | 1 = Positive, 0 = Negative |
-| `country_label` | character | Full country name (`Bangladesh`, `Nigeria`, `Viet Nam`, `Zambia`) |
-| `age_cat` | factor | 10-year age category (15–19, 20–29, …, 60 or above) |
-| `age_group` | character | `"Young"` (< 45) / `"Old"` (≥ 45) |
-| `strat_group` | character | Age × sex stratification label (e.g. `Young_Female`) |
+| `age_cat` | factor | 10-year age category |
+| `age_group` | character | `"Young"` (15–44) / `"Old"` (≥ 45) |
+| `strat_group` | character | Age group × sex (e.g. `Young_Female`) |
